@@ -1,0 +1,1 @@
+command: ["uvicorn", "new_intelligent_embedded_dashboard.backend.app:app", "--workers", "2"]

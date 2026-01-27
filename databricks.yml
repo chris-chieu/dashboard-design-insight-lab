@@ -1,0 +1,37 @@
+bundle:
+  name: "new-intelligent-embedded-dashboard"
+
+sync:
+  include:
+    - .build
+
+artifacts:
+  default:
+    build: uv run apx build
+
+resources:
+  database_instances:
+    new-intelligent-embedded-dashboard-db:
+      name: "new-intelligent-embedded-dashboard"
+      capacity: "CU_1"
+  apps:
+    new-intelligent-embedded-dashboard-app:
+      name: "new-intelligent-embedded-dashboard"
+      description: "new-intelligent-embedded-dashboard created with apx"
+      source_code_path: ./.build
+      resources:
+        - name: "db"
+          database:
+            database_name: "databricks_postgres"
+            instance_name: ${resources.database_instances.new-intelligent-embedded-dashboard-db.name}
+            permission: "CAN_CONNECT_AND_CREATE"
+
+
+
+
+
+
+targets:
+  dev:
+    mode: development
+    default: true

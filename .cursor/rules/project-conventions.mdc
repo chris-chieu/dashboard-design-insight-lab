@@ -1,0 +1,24 @@
+---
+description: Project coding conventions for intelligent-embedded-dashboard
+alwaysApply: true
+---
+
+# Project Conventions
+
+## File Organization
+
+- Every new function should have its own file
+- Keep files focused and single-purpose
+- Name files after the primary function/class they contain
+
+## Documentation
+
+- Do NOT create documentation files (.md) unless explicitly requested
+- Do NOT create README files unless explicitly requested
+- Avoid creating guides, summaries, or explanation documents
+- Keep documentation minimal and in-code (comments/docstrings)
+
+## UI/UX Guidelines
+
+- Do NOT use emoticons/emojis in any text of the app (labels, buttons, messages, tooltips, etc.)
+- Keep text professional and clean
