@@ -3,78 +3,118 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* ============================================
+   Databricks One Design System Theme
+   Professional typography with neutral colors
+   ============================================ */
+
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  /* Databricks brand colors */
+  --db-teal: #00A972;
+  --db-teal-hover: #008C5E;
+  --db-teal-dark: #006644;
+  --db-navy: #1B3139;
+  --db-danger: #E8384F;
+  --db-warning: #FF8C00;
+  --db-info: #0B7FC1;
+
+  /* Shadows */
+  --db-shadow-sm: 0 1px 2px rgba(31, 39, 45, 0.08);
+  --db-shadow-md: 0 2px 8px rgba(31, 39, 45, 0.12);
+  --db-shadow-lg: 0 4px 16px rgba(31, 39, 45, 0.16);
+
+  /* shadcn/ui CSS variables - Light Mode (Databricks One) */
+  --background: #FAFAFA;
+  --foreground: #1F272D;
+  --card: #FFFFFF;
+  --card-foreground: #1F272D;
+  --popover: #FFFFFF;
+  --popover-foreground: #1F272D;
+  --primary: #00A972;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F5F7F8;
+  --secondary-foreground: #1B3139;
+  --muted: #F5F7F8;
+  --muted-foreground: #5A6C75;
+  --accent: #E8F7F2;
+  --accent-foreground: #006644;
+  --destructive: #E8384F;
+  --destructive-foreground: #FFFFFF;
+  --border: #E0E5E8;
+  --input: #E0E5E8;
+  --ring: #00A972;
+
+  /* Chart colors - Databricks data visualization palette */
+  --chart-1: #00A972;
+  --chart-2: #0B7FC1;
+  --chart-3: #1B3139;
+  --chart-4: #FF8C00;
+  --chart-5: #E8384F;
+
+  --radius: 0.5rem;
+
+  /* Sidebar - Light mode */
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #1F272D;
+  --sidebar-primary: #00A972;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #E8F7F2;
+  --sidebar-accent-foreground: #006644;
+  --sidebar-border: #E0E5E8;
+  --sidebar-ring: #00A972;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.145 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.145 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.985 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.396 0.141 25.723);
-  --destructive-foreground: oklch(0.637 0.237 25.331);
-  --border: oklch(0.269 0 0);
-  --input: oklch(0.269 0 0);
-  --ring: oklch(0.439 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.269 0 0);
-  --sidebar-ring: oklch(0.439 0 0);
+  /* Dark mode shadows */
+  --db-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --db-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --db-shadow-lg: 0 4px 16px rgba(0, 0, 0, 0.40);
+
+  /* shadcn/ui CSS variables - Dark Mode (Databricks One) */
+  --background: #0F1419;
+  --foreground: #F0F2F4;
+  --card: #1A2128;
+  --card-foreground: #F0F2F4;
+  --popover: #1A2128;
+  --popover-foreground: #F0F2F4;
+  --primary: #00C98A;
+  --primary-foreground: #0F1419;
+  --secondary: #252D35;
+  --secondary-foreground: #F0F2F4;
+  --muted: #252D35;
+  --muted-foreground: #8B98A3;
+  --accent: #1A3D2E;
+  --accent-foreground: #4FFFB0;
+  --destructive: #FF5A6E;
+  --destructive-foreground: #0F1419;
+  --border: #2E3840;
+  --input: #2E3840;
+  --ring: #00C98A;
+
+  /* Chart colors - Dark mode adjusted */
+  --chart-1: #00C98A;
+  --chart-2: #3DA8E8;
+  --chart-3: #6E8590;
+  --chart-4: #FFB347;
+  --chart-5: #FF7A8A;
+
+  /* Sidebar - Dark mode */
+  --sidebar: #1A2128;
+  --sidebar-foreground: #F0F2F4;
+  --sidebar-primary: #00C98A;
+  --sidebar-primary-foreground: #0F1419;
+  --sidebar-accent: #1A3D2E;
+  --sidebar-accent-foreground: #4FFFB0;
+  --sidebar-border: #2E3840;
+  --sidebar-ring: #00C98A;
 }
 
 @theme inline {
+  /* Typography - Professional font stack */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Monaco, "Cascadia Code", Consolas, monospace;
+
+  /* Colors */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -99,10 +139,21 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+
+  /* Databricks-specific colors for direct use */
+  --color-db-teal: var(--db-teal);
+  --color-db-navy: var(--db-navy);
+  --color-db-danger: var(--db-danger);
+  --color-db-warning: var(--db-warning);
+  --color-db-info: var(--db-info);
+
+  /* Border radius */
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+
+  /* Sidebar */
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
@@ -117,7 +168,252 @@
   * {
     @apply border-border outline-ring/50;
   }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  /* Professional heading typography */
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-semibold tracking-tight text-foreground;
+  }
+
+  h1 {
+    @apply text-3xl font-bold tracking-tighter;
+  }
+
+  h2 {
+    @apply text-2xl;
+  }
+
+  h3 {
+    @apply text-xl;
+  }
+
+  h4 {
+    @apply text-lg;
+  }
+
+  /* Code blocks */
+  code, pre {
+    @apply font-mono;
+  }
+
+  /* Links */
+  a {
+    @apply text-primary hover:text-primary/80 transition-colors;
+  }
+
+  /* Focus styles */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+}
+
+/* ============================================
+   Databricks One Custom Component Styles
+   ============================================ */
+
+@layer components {
+  /* Card with subtle shadow */
+  .db-card {
+    @apply bg-card rounded-lg border border-border;
+    box-shadow: var(--db-shadow-sm);
+    transition: box-shadow 0.2s ease;
+  }
+
+  .db-card:hover {
+    box-shadow: var(--db-shadow-md);
+  }
+
+  /* Primary button with Databricks style */
+  .db-btn-primary {
+    @apply bg-primary text-primary-foreground font-medium px-5 py-2 rounded-full;
+    @apply hover:bg-[var(--db-teal-hover)] transition-all duration-200;
+    @apply focus:ring-2 focus:ring-primary/20 focus:ring-offset-2;
+  }
+
+  .db-btn-primary:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--db-shadow-sm);
+  }
+
+  /* Secondary button */
+  .db-btn-secondary {
+    @apply bg-card text-foreground font-medium px-5 py-2 rounded-full border border-border;
+    @apply hover:bg-secondary transition-all duration-200;
+  }
+
+  .db-btn-secondary:hover {
+    box-shadow: var(--db-shadow-sm);
+  }
+
+  /* Danger button */
+  .db-btn-danger {
+    @apply bg-destructive text-destructive-foreground font-medium px-5 py-2 rounded-full;
+    @apply hover:bg-[#C92A3E] transition-all duration-200;
+  }
+
+  /* Input field */
+  .db-input {
+    @apply bg-card border border-input rounded px-3 py-2 text-sm;
+    @apply focus:border-primary focus:ring-2 focus:ring-primary/10;
+    @apply placeholder:text-muted-foreground;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  /* Badge */
+  .db-badge {
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium;
+  }
+
+  .db-badge-success {
+    @apply bg-accent text-accent-foreground;
+  }
+
+  .db-badge-danger {
+    @apply bg-destructive/10 text-destructive;
+  }
+
+  .db-badge-warning {
+    @apply bg-[#FFF4E5] text-[#B35F00];
+  }
+
+  .dark .db-badge-warning {
+    @apply bg-[#3D2E1A] text-[#FFB347];
+  }
+
+  .db-badge-info {
+    @apply bg-[#E5F4FA] text-[#085A8A];
+  }
+
+  .dark .db-badge-info {
+    @apply bg-[#1A2E3D] text-[#3DA8E8];
+  }
+
+  /* Tab navigation */
+  .db-tabs {
+    @apply border-b-2 border-border;
+  }
+
+  .db-tab {
+    @apply px-6 py-3 text-muted-foreground font-medium border-b-2 border-transparent -mb-0.5;
+    @apply hover:text-primary transition-colors duration-200;
+  }
+
+  .db-tab-active {
+    @apply text-primary border-primary font-semibold;
+  }
+
+  /* Section container */
+  .db-section {
+    @apply bg-card rounded-lg p-6;
+    box-shadow: var(--db-shadow-sm);
+  }
+
+  /* Modal/Dialog overlay */
+  .db-modal-overlay {
+    @apply fixed inset-0 bg-black/50 backdrop-blur-sm;
+  }
+
+  /* Custom scrollbar */
+  .db-scrollbar::-webkit-scrollbar {
+    @apply w-2 h-2;
+  }
+
+  .db-scrollbar::-webkit-scrollbar-track {
+    @apply bg-secondary rounded;
+  }
+
+  .db-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-border rounded;
+  }
+
+  .db-scrollbar::-webkit-scrollbar-thumb:hover {
+    @apply bg-muted-foreground;
+  }
+
+  /* Success alert */
+  .db-alert-success {
+    @apply bg-accent border border-primary/30 text-accent-foreground rounded-md px-4 py-3;
+  }
+
+  /* Error alert */
+  .db-alert-error {
+    @apply bg-destructive/10 border border-destructive/30 text-destructive rounded-md px-4 py-3;
+  }
+
+  /* Warning alert */
+  .db-alert-warning {
+    @apply bg-[#FFF4E5] border border-[#FF8C00]/30 text-[#B35F00] rounded-md px-4 py-3;
+  }
+
+  .dark .db-alert-warning {
+    @apply bg-[#3D2E1A] border-[#FF8C00]/30 text-[#FFB347];
+  }
+
+  /* Info alert */
+  .db-alert-info {
+    @apply bg-[#E5F4FA] border border-[#0B7FC1]/30 text-[#085A8A] rounded-md px-4 py-3;
+  }
+
+  .dark .db-alert-info {
+    @apply bg-[#1A2E3D] border-[#0B7FC1]/30 text-[#3DA8E8];
+  }
+}
+
+/* ============================================
+   Smooth Animations
+   ============================================ */
+
+@layer utilities {
+  .animate-fade-in {
+    animation: fadeIn 0.3s ease-in-out;
+  }
+
+  .animate-slide-up {
+    animation: slideUp 0.4s ease-out;
+  }
+
+  .animate-slide-down {
+    animation: slideDown 0.3s ease-out;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

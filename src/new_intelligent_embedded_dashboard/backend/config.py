@@ -1,5 +1,5 @@
 from importlib import resources
-from typing import ClassVar
+from typing import ClassVar, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 from pydantic import Field
@@ -29,6 +29,51 @@ class DatabaseConfig(BaseSettings):
     )
 
 
+class DatabricksConfig(BaseSettings):
+    """Configuration for Databricks services integration"""
+    model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
+        extra="ignore",
+    )
+    
+    # SQL Warehouse ID for executing queries
+    warehouse_id: str = Field(
+        description="Databricks SQL Warehouse ID for query execution",
+        validation_alias="DATABRICKS_WAREHOUSE_ID",
+        default="",
+    )
+    
+    # Default Unity Catalog and Schema
+    default_catalog: str = Field(
+        description="Default Unity Catalog name",
+        validation_alias="DATABRICKS_CATALOG",
+        default="main",
+    )
+    default_schema: str = Field(
+        description="Default Schema name",
+        validation_alias="DATABRICKS_SCHEMA",
+        default="default",
+    )
+    
+    # LLM Configuration
+    llm_model: str = Field(
+        description="LLM model for text generation (e.g., databricks-claude-sonnet-4)",
+        validation_alias="DATABRICKS_LLM_MODEL",
+        default="databricks-claude-sonnet-4",
+    )
+    vision_model: str = Field(
+        description="Vision model for image analysis (e.g., databricks-claude-sonnet-4)",
+        validation_alias="DATABRICKS_VISION_MODEL",
+        default="databricks-claude-sonnet-4",
+    )
+    
+    # Dashboard parent path
+    dashboard_parent_path: str = Field(
+        description="Parent path for created dashboards",
+        validation_alias="DATABRICKS_DASHBOARD_PATH",
+        default="/Shared",
+    )
+
+
 class AppConfig(BaseSettings):
     model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
         env_file=env_file,
@@ -39,6 +84,7 @@ class AppConfig(BaseSettings):
     app_name: str = Field(default=app_name)
     api_prefix: str = Field(default=api_prefix)
     db: DatabaseConfig = DatabaseConfig()  # pyright: ignore[reportCallIssue]
+    databricks: DatabricksConfig = DatabricksConfig()  # pyright: ignore[reportCallIssue]
 
     @property
     def static_assets_path(self) -> Path:

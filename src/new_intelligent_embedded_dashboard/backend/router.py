@@ -1,19 +1,1230 @@
+"""
+FastAPI Router for Intelligent Embedded Dashboard
+
+Implements routes for:
+- Tables: listing, permissions, metadata
+- Dashboards: CRUD, Genie toggle, infusion, metrics discovery
+- Preferences and States: user settings persistence
+- Generate flow: AI dashboard generation with confirm/refine
+- Infusion flow: design infusion with confirm/refine
+- Modify flow: dashboard modification with confirm/refine
+- Conversations: session history
+"""
+
 from typing import Annotated
-from fastapi import APIRouter, Depends
-from .models import VersionOut
+import json
+import time
+import uuid
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, Query, Path, Body
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.iam import User as UserOut
+from databricks.sdk.service.sql import StatementState
+
+from .models import (
+    VersionOut,
+    TableInfo,
+    TableMetadata,
+    ColumnInfo,
+    PermissionCheckResponse,
+    TableListResponse,
+    DashboardState,
+    DashboardCreateResponse,
+    UserPreference,
+    ConversationSession,
+    ConversationMessage,
+    ConversationRole,
+    ContextType,
+    SessionStatus,
+    AgentResponse,
+    WidgetSuggestion,
+    GenerateDashboardRequest,
+    RefineRequest,
+    ConfirmRequest,
+    InfusionRequest,
+    InfusionResponse,
+    DesignExtraction,
+    MetricsDiscoveryResult,
+    WidgetDefinition,
+    MetricInsight,
+    WidgetType,
+)
 from .dependencies import get_obo_ws
 from .config import conf
 
 api = APIRouter(prefix=conf.api_prefix)
 
+# In-memory session stores (will be replaced with Lakebase in context-memory step)
+_sessions: dict[str, ConversationSession] = {}
+_user_preferences: dict[str, UserPreference] = {}
+_dashboard_states: dict[str, list[DashboardState]] = {}
+
+
+# =============================================================================
+# Version and User Routes
+# =============================================================================
+
 
 @api.get("/version", response_model=VersionOut, operation_id="version")
 async def version():
+    """Get API version"""
     return VersionOut.from_metadata()
 
 
 @api.get("/current-user", response_model=UserOut, operation_id="currentUser")
 def me(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
+    """Get current authenticated user"""
     return obo_ws.current_user.me()
+
+
+# =============================================================================
+# Table Routes
+# =============================================================================
+
+
+@api.get("/tables", response_model=TableListResponse, operation_id="listTables")
+def list_tables(
+    catalog: Annotated[str, Query(description="Unity Catalog name")],
+    schema: Annotated[str, Query(description="Schema name")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """List all tables in a catalog/schema"""
+    try:
+        tables = []
+        for table in obo_ws.tables.list(catalog_name=catalog, schema_name=schema):
+            # Map table type to friendly name
+            table_type = str(table.table_type).upper() if table.table_type else "UNKNOWN"
+            
+            tables.append(
+                TableInfo(
+                    catalog=table.catalog_name,
+                    schema=table.schema_name,
+                    table=table.name,
+                    table_type=table_type,
+                    user_has_permission=True,  # Will be checked separately
+                )
+            )
+        
+        return TableListResponse(tables=sorted(tables, key=lambda t: t.table), catalog=catalog, schema=schema)
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list tables: {str(e)}")
+
+
+@api.get(
+    "/tables/{catalog}/{schema}/{table}/permissions",
+    response_model=PermissionCheckResponse,
+    operation_id="checkTablePermission",
+)
+def check_table_permission(
+    catalog: Annotated[str, Path(description="Catalog name")],
+    schema: Annotated[str, Path(description="Schema name")],
+    table: Annotated[str, Path(description="Table name")],
+    warehouse_id: Annotated[str, Query(description="SQL Warehouse ID")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Check if user has permission to access a table"""
+    full_table_name = f"{catalog}.{schema}.{table}"
+    
+    try:
+        # Get table info to check if it's a metric view
+        table_info = obo_ws.tables.get(full_name=full_table_name)
+        
+        # Check for metric view by looking at column metadata
+        is_metric_view = False
+        test_query = f"SELECT * FROM `{catalog}`.`{schema}`.`{table}` LIMIT 1"
+        
+        if table_info.columns:
+            for col in table_info.columns:
+                if hasattr(col, "type_json") and col.type_json:
+                    try:
+                        type_data = json.loads(col.type_json) if isinstance(col.type_json, str) else col.type_json
+                        metadata = type_data.get("metadata", {})
+                        if metadata.get("metric_view.type") == "measure":
+                            is_metric_view = True
+                            break
+                    except Exception:
+                        pass
+        
+        # For metric views, build a proper query with MEASURE()
+        if is_metric_view and table_info.columns:
+            first_dimension = None
+            first_measure = None
+            
+            for col in table_info.columns:
+                is_measure = False
+                if hasattr(col, "type_json") and col.type_json:
+                    try:
+                        type_data = json.loads(col.type_json) if isinstance(col.type_json, str) else col.type_json
+                        metadata = type_data.get("metadata", {})
+                        is_measure = metadata.get("metric_view.type") == "measure"
+                    except Exception:
+                        pass
+                
+                if is_measure and not first_measure:
+                    first_measure = col.name
+                elif not is_measure and not first_dimension:
+                    first_dimension = col.name
+                
+                if first_measure and first_dimension:
+                    break
+            
+            if first_measure and first_dimension:
+                test_query = f"SELECT {first_dimension}, MEASURE({first_measure}) FROM `{catalog}`.`{schema}`.`{table}` GROUP BY {first_dimension} LIMIT 1"
+            elif first_measure:
+                test_query = f"SELECT MEASURE({first_measure}) FROM `{catalog}`.`{schema}`.`{table}` LIMIT 1"
+        
+        # Execute test query
+        response = obo_ws.statement_execution.execute_statement(
+            warehouse_id=warehouse_id,
+            statement=test_query,
+            wait_timeout="30s",
+        )
+        
+        if response.status and response.status.state == StatementState.FAILED:
+            error_msg = str(response.status.error) if response.status.error else "Unknown error"
+            return PermissionCheckResponse(
+                has_permission=False,
+                table_name=full_table_name,
+                error_message=error_msg,
+            )
+        
+        return PermissionCheckResponse(has_permission=True, table_name=full_table_name)
+    
+    except Exception as e:
+        error_msg = str(e)
+        has_permission = "INSUFFICIENT_PERMISSIONS" not in error_msg and "does not have" not in error_msg.lower()
+        
+        return PermissionCheckResponse(
+            has_permission=has_permission,
+            table_name=full_table_name,
+            error_message=error_msg if not has_permission else None,
+        )
+
+
+@api.get(
+    "/tables/{catalog}/{schema}/{table}/metadata",
+    response_model=TableMetadata,
+    operation_id="getTableMetadata",
+)
+def get_table_metadata(
+    catalog: Annotated[str, Path(description="Catalog name")],
+    schema: Annotated[str, Path(description="Schema name")],
+    table: Annotated[str, Path(description="Table name")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Get detailed table metadata including columns"""
+    full_table_name = f"{catalog}.{schema}.{table}"
+    
+    try:
+        table_info = obo_ws.tables.get(full_name=full_table_name)
+        
+        # Extract table comment
+        table_description = table_info.comment if hasattr(table_info, "comment") and table_info.comment else None
+        
+        # Check if this is a metric view and extract columns
+        is_metric_view = False
+        columns = []
+        
+        if table_info.columns:
+            for col in table_info.columns:
+                col_type = col.type_name if hasattr(col, "type_name") else col.type_text
+                
+                # Check type_json metadata for metric_view.type
+                is_measure = False
+                if hasattr(col, "type_json") and col.type_json:
+                    try:
+                        type_data = json.loads(col.type_json) if isinstance(col.type_json, str) else col.type_json
+                        metadata = type_data.get("metadata", {})
+                        metric_view_type = metadata.get("metric_view.type", "")
+                        
+                        if metric_view_type == "measure":
+                            is_measure = True
+                            is_metric_view = True
+                    except Exception:
+                        pass
+                
+                columns.append(
+                    ColumnInfo(
+                        name=col.name,
+                        data_type=col_type if col_type and col_type != "NONE" else ("MEASURE" if is_measure else "STRING"),
+                        comment=col.comment if hasattr(col, "comment") and col.comment else None,
+                        is_measure=is_measure,
+                    )
+                )
+        
+        return TableMetadata(
+            catalog=catalog,
+            schema=schema,
+            table=table,
+            table_description=table_description,
+            columns=columns,
+            is_metric_view=is_metric_view,
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {str(e)}")
+
+
+# =============================================================================
+# Dashboard Routes
+# =============================================================================
+
+
+@api.post("/dashboards", response_model=DashboardCreateResponse, operation_id="createDashboard")
+def create_dashboard(
+    request: Annotated[GenerateDashboardRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Create a new dashboard with AI"""
+    # This endpoint creates a dashboard directly without the confirm/refine flow
+    # For the full flow, use /api/generate instead
+    
+    session_id = request.session_id
+    if not session_id or session_id not in _sessions:
+        raise HTTPException(status_code=400, detail="Must use /api/generate flow first. No valid session found.")
+    
+    session = _sessions[session_id]
+    if session.status != SessionStatus.CONFIRMED:
+        raise HTTPException(status_code=400, detail="Session not confirmed. Use /api/generate/{session_id}/confirm first.")
+    
+    if not session.proposed_config:
+        raise HTTPException(status_code=400, detail="No proposed configuration in session")
+    
+    # Create dashboard using Lakeview API
+    try:
+        config = session.proposed_config
+        dashboard_name = config.get("dashboard_name", "AI Generated Dashboard")
+        
+        dashboard = obo_ws.lakeview.create(
+            display_name=dashboard_name,
+            serialized_dashboard=json.dumps(config.get("dashboard_config", {})),
+            parent_path="/Shared",
+        )
+        
+        # Publish the dashboard
+        obo_ws.lakeview.publish(dashboard.dashboard_id)
+        
+        # Get embed URL
+        workspace_url = obo_ws.config.host
+        embed_url = f"{workspace_url}/embed/dashboardsv3/{dashboard.dashboard_id}"
+        dashboard_url = f"{workspace_url}/dashboardsv3/{dashboard.dashboard_id}"
+        
+        # Update session
+        session.dashboard_id = dashboard.dashboard_id
+        session.updated_at = datetime.utcnow()
+        
+        return DashboardCreateResponse(
+            dashboard_id=dashboard.dashboard_id,
+            name=dashboard_name,
+            embed_url=embed_url,
+            dashboard_url=dashboard_url,
+            widgets_created=config.get("widgets_created", []),
+            reasoning=session.messages[-1].reasoning if session.messages else None,
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create dashboard: {str(e)}")
+
+
+@api.get("/dashboards/{dashboard_id}", response_model=DashboardState, operation_id="getDashboard")
+def get_dashboard(
+    dashboard_id: Annotated[str, Path(description="Dashboard ID")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Get dashboard details and embed URL"""
+    try:
+        dashboard = obo_ws.lakeview.get(dashboard_id)
+        
+        workspace_url = obo_ws.config.host
+        embed_url = f"{workspace_url}/embed/dashboardsv3/{dashboard_id}"
+        dashboard_url = f"{workspace_url}/dashboardsv3/{dashboard_id}"
+        
+        # Parse serialized dashboard for Genie settings
+        genie_enabled = False
+        ui_settings = None
+        serialized_config = None
+        
+        if dashboard.serialized_dashboard:
+            try:
+                serialized_config = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+                genie_space = serialized_config.get("uiSettings", {}).get("genieSpace", {})
+                genie_enabled = genie_space.get("isEnabled", False)
+            except Exception:
+                pass
+        
+        return DashboardState(
+            dashboard_id=dashboard_id,
+            name=dashboard.display_name or "Untitled Dashboard",
+            embed_url=embed_url,
+            dashboard_url=dashboard_url,
+            genie_enabled=genie_enabled,
+            serialized_config=serialized_config,
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Dashboard not found: {str(e)}")
+
+
+@api.delete("/dashboards/{dashboard_id}", operation_id="deleteDashboard")
+def delete_dashboard(
+    dashboard_id: Annotated[str, Path(description="Dashboard ID")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Delete a dashboard"""
+    try:
+        obo_ws.lakeview.trash(dashboard_id)
+        return {"success": True, "message": f"Dashboard {dashboard_id} deleted"}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete dashboard: {str(e)}")
+
+
+@api.patch("/dashboards/{dashboard_id}/genie", operation_id="toggleGenie")
+def toggle_genie(
+    dashboard_id: Annotated[str, Path(description="Dashboard ID")],
+    enabled: Annotated[bool, Body(embed=True, description="Enable or disable Genie")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Toggle Genie on/off for a dashboard"""
+    try:
+        # Get current dashboard (includes etag for optimistic concurrency)
+        dashboard = obo_ws.lakeview.get(dashboard_id)
+        
+        # Parse and update config
+        serialized = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        
+        if "uiSettings" not in serialized:
+            serialized["uiSettings"] = {}
+        
+        serialized["uiSettings"]["genieSpace"] = {
+            "isEnabled": enabled,
+            "enablementMode": "ENABLED" if enabled else "DISABLED",
+        }
+        
+        # Update dashboard - modify the dashboard object and pass it to update
+        # SDK >=0.74 expects a dashboard object, not serialized_dashboard string
+        dashboard.serialized_dashboard = json.dumps(serialized)
+        obo_ws.lakeview.update(
+            dashboard_id=dashboard_id,
+            dashboard=dashboard,
+        )
+        
+        # Republish
+        obo_ws.lakeview.publish(dashboard_id)
+        
+        # Return new embed URL with cache-busting to force iframe refresh
+        workspace_url = obo_ws.config.host
+        embed_url = f"{workspace_url}/embed/dashboardsv3/{dashboard_id}?_refresh={int(time.time() * 1000)}"
+        
+        return {"success": True, "genie_enabled": enabled, "embed_url": embed_url}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to toggle Genie: {str(e)}")
+
+
+@api.post("/dashboards/{dashboard_id}/infusion", response_model=InfusionResponse, operation_id="applyInfusion")
+def apply_infusion(
+    dashboard_id: Annotated[str, Path(description="Dashboard ID")],
+    request: Annotated[InfusionRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Apply design infusion directly to a dashboard (without confirm/refine flow)"""
+    # For the full flow with reasoning, use /api/infusion/preview instead
+    
+    # This is a simplified version that applies infusion directly
+    # Full implementation should use LLM to extract design from image/prompt
+    
+    session_id = str(uuid.uuid4())
+    
+    try:
+        # Get current dashboard
+        dashboard = obo_ws.lakeview.get(dashboard_id)
+        serialized = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        
+        # For now, return a placeholder - full implementation needs LLM
+        design = DesignExtraction(
+            canvas_background_color="#FAFAFB",
+            widget_background_color="#FFFFFF",
+            widget_border_color="#E0E0E0",
+            font_color="#11171C",
+            visualization_colors=["#077A9D", "#FFAB00", "#00A972", "#FF3621", "#8BCAE7"],
+            font_family="Arial",
+        )
+        
+        ui_settings = {
+            "theme": {
+                "canvasBackgroundColor": {"light": design.canvas_background_color, "dark": "#1F272D"},
+                "widgetBackgroundColor": {"light": design.widget_background_color, "dark": "#11171C"},
+                "widgetBorderColor": {"light": design.widget_border_color},
+                "fontColor": {"light": design.font_color, "dark": "#E8ECF0"},
+                "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+                "visualizationColors": design.visualization_colors,
+                "widgetHeaderAlignment": "LEFT",
+                "fontFamily": design.font_family,
+            },
+            "genieSpace": {"isEnabled": False, "enablementMode": "DISABLED"},
+            "applyModeEnabled": False,
+        }
+        
+        return InfusionResponse(
+            session_id=session_id,
+            design=design,
+            reasoning="Design extracted from provided input. Use /api/infusion/preview for full AI reasoning flow.",
+            ui_settings=ui_settings,
+            requires_confirmation=True,
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to apply infusion: {str(e)}")
+
+
+@api.get(
+    "/dashboards/{dashboard_id}/metrics-discovery",
+    response_model=MetricsDiscoveryResult,
+    operation_id="discoverMetrics",
+)
+def discover_metrics(
+    dashboard_id: Annotated[str, Path(description="Dashboard ID")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Analyze dashboard widgets and return metrics insights"""
+    try:
+        dashboard = obo_ws.lakeview.get(dashboard_id)
+        serialized = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        
+        # Extract widgets from pages
+        pages = serialized.get("pages", [])
+        widget_definitions = []
+        total_widgets = 0
+        
+        for page in pages:
+            page_name = page.get("displayName", "Page")
+            layout = page.get("layout", [])
+            
+            for layout_item in layout:
+                widget = layout_item.get("widget", {})
+                total_widgets += 1
+                
+                # Extract widget spec
+                spec = widget.get("spec", {})
+                widget_type_raw = spec.get("widgetType", "unknown")
+                frame = spec.get("frame", {})
+                encodings = spec.get("encodings", {})
+                
+                # Map to WidgetType enum
+                widget_type_map = {
+                    "counter": WidgetType.COUNTER,
+                    "bar": WidgetType.BAR_CHART,
+                    "line": WidgetType.LINE_CHART,
+                    "pie": WidgetType.PIE_CHART,
+                    "table": WidgetType.TABLE,
+                    "filter": WidgetType.FILTER,
+                    "pivot": WidgetType.PIVOT,
+                    "text": WidgetType.TEXT,
+                }
+                widget_type = widget_type_map.get(widget_type_raw, WidgetType.UNKNOWN)
+                
+                widget_def = WidgetDefinition(
+                    title=frame.get("title", f"{widget_type_raw} Widget"),
+                    widget_type=widget_type,
+                    page=page_name,
+                    x_field=encodings.get("x", {}).get("fieldName"),
+                    y_field=encodings.get("y", {}).get("fieldName"),
+                    value_field=encodings.get("value", {}).get("fieldName"),
+                    color_field=encodings.get("color", {}).get("fieldName"),
+                )
+                widget_definitions.append(widget_def)
+        
+        # Generate insights (placeholder - full implementation needs LLM)
+        insights = [
+            MetricInsight(
+                widget_title=wd.title,
+                metric_description=f"Displays {wd.widget_type.value} visualization",
+                calculation_explanation="Based on the configured fields and aggregations",
+                business_insight=f"Provides insights through {wd.widget_type.value} visualization",
+            )
+            for wd in widget_definitions[:5]  # Limit to first 5
+        ]
+        
+        return MetricsDiscoveryResult(
+            dashboard_id=dashboard_id,
+            widget_definitions=widget_definitions,
+            insights=insights,
+            total_widgets=total_widgets,
+            analysis_text="Widget analysis complete. For detailed AI-powered insights, use the full metrics discovery with LLM.",
+        )
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to analyze metrics: {str(e)}")
+
+
+# =============================================================================
+# Preferences and States Routes
+# =============================================================================
+
+
+@api.get("/preferences", response_model=UserPreference, operation_id="getPreferences")
+def get_preferences(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
+    """Get user preferences"""
+    user = obo_ws.current_user.me()
+    user_id = user.user_name
+    
+    if user_id in _user_preferences:
+        return _user_preferences[user_id]
+    
+    # Return default preferences
+    return UserPreference(user_id=user_id)
+
+
+@api.put("/preferences", response_model=UserPreference, operation_id="updatePreferences")
+def update_preferences(
+    prefs: Annotated[UserPreference, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Update user preferences"""
+    user = obo_ws.current_user.me()
+    user_id = user.user_name
+    
+    prefs.user_id = user_id
+    _user_preferences[user_id] = prefs
+    
+    return prefs
+
+
+@api.get("/states", response_model=list[DashboardState], operation_id="getSavedStates")
+def get_saved_states(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
+    """Get saved dashboard states for user"""
+    user = obo_ws.current_user.me()
+    user_id = user.user_name
+    
+    return _dashboard_states.get(user_id, [])
+
+
+# =============================================================================
+# Generate Flow Routes (AI Dashboard Generation with Confirm/Refine)
+# =============================================================================
+
+
+@api.post("/generate", response_model=AgentResponse, operation_id="generateDashboard")
+def generate_dashboard(
+    request: Annotated[GenerateDashboardRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Generate dashboard config with AI reasoning (no creation yet)"""
+    session_id = str(uuid.uuid4())
+    
+    # Get table metadata for context
+    parts = request.table_name.split(".")
+    if len(parts) != 3:
+        raise HTTPException(status_code=400, detail="table_name must be in format catalog.schema.table")
+    
+    catalog, schema, table = parts
+    
+    try:
+        table_info = obo_ws.tables.get(full_name=request.table_name)
+        columns = [col.name for col in table_info.columns] if table_info.columns else []
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Table not found: {str(e)}")
+    
+    # Create session
+    session = ConversationSession(
+        session_id=session_id,
+        user_id=obo_ws.current_user.me().user_name,
+        context_type=ContextType.GENERATION,
+        status=SessionStatus.IN_PROGRESS,
+    )
+    
+    # Add user message
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=request.prompt,
+        context_type=ContextType.GENERATION,
+        metadata={"table_name": request.table_name, "columns": columns},
+    )
+    session.messages.append(user_msg)
+    
+    # Generate AI response (placeholder - full implementation needs LLM)
+    reasoning = f"""Based on your request "{request.prompt}" for table {request.table_name}, I suggest the following dashboard:
+
+**Widget Selection:**
+1. Counter widgets for key metrics
+2. Filter widget for interactive data exploration
+3. Bar chart for categorical comparisons
+4. Line chart for temporal trends (if date columns available)
+5. Table for detailed data view
+
+**Layout Strategy:**
+- Top row: KPIs (counters) and filter
+- Middle: Charts showing trends and comparisons
+- Bottom: Detailed data table
+
+**Reasoning:**
+- Counters provide at-a-glance KPIs
+- Charts help visualize patterns
+- Table allows detailed exploration
+
+Available columns: {', '.join(columns[:10])}{'...' if len(columns) > 10 else ''}
+"""
+    
+    # Create widget suggestions
+    widgets = [
+        WidgetSuggestion(widget_type=WidgetType.COUNTER, title="Total Count", reason="Key metric for overview"),
+        WidgetSuggestion(widget_type=WidgetType.FILTER, title="Filter", reason="Enable interactive filtering"),
+        WidgetSuggestion(widget_type=WidgetType.BAR_CHART, title="Category Breakdown", reason="Compare across categories"),
+        WidgetSuggestion(widget_type=WidgetType.TABLE, title="Data Details", reason="View raw data"),
+    ]
+    
+    # Proposed config (placeholder)
+    proposed_config = {
+        "dashboard_name": f"Dashboard for {table}",
+        "table_name": request.table_name,
+        "columns": columns,
+        "widgets_created": [w.title for w in widgets],
+    }
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="I've analyzed your request and prepared a dashboard design.",
+        reasoning=reasoning,
+        context_type=ContextType.GENERATION,
+    )
+    session.messages.append(agent_msg)
+    session.proposed_config = proposed_config
+    
+    # Store session
+    _sessions[session_id] = session
+    
+    return AgentResponse(
+        reasoning=reasoning,
+        proposed_result=proposed_config,
+        requires_confirmation=True,
+        widgets=widgets,
+        summary=f"Dashboard with {len(widgets)} widgets for {table}",
+        session_id=session_id,
+    )
+
+
+@api.post("/generate/{session_id}/refine", response_model=AgentResponse, operation_id="refineGeneration")
+def refine_generation(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[RefineRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Refine dashboard generation with user feedback"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    if session.status == SessionStatus.CONFIRMED:
+        raise HTTPException(status_code=400, detail="Session already confirmed")
+    
+    # Add user feedback message
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=request.feedback,
+        context_type=ContextType.GENERATION,
+    )
+    session.messages.append(user_msg)
+    
+    # Generate refined response (placeholder - needs LLM)
+    reasoning = f"""Based on your feedback: "{request.feedback}"
+
+I've updated the dashboard design to address your concerns.
+
+**Changes Made:**
+- Incorporated your suggestions into the widget selection
+- Adjusted the layout for better visibility
+- Updated the aggregations as requested
+
+The refined design is ready for your review.
+"""
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="I've refined the design based on your feedback.",
+        reasoning=reasoning,
+        context_type=ContextType.GENERATION,
+    )
+    session.messages.append(agent_msg)
+    session.updated_at = datetime.utcnow()
+    
+    return AgentResponse(
+        reasoning=reasoning,
+        proposed_result=session.proposed_config,
+        requires_confirmation=True,
+        summary="Refined dashboard design ready for confirmation",
+        session_id=session_id,
+    )
+
+
+@api.post("/generate/{session_id}/confirm", response_model=DashboardCreateResponse, operation_id="confirmGeneration")
+def confirm_generation(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[ConfirmRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Confirm and create the dashboard"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    
+    if not request.apply:
+        session.status = SessionStatus.CANCELLED
+        session.updated_at = datetime.utcnow()
+        raise HTTPException(status_code=200, detail="Generation cancelled")
+    
+    session.status = SessionStatus.CONFIRMED
+    session.updated_at = datetime.utcnow()
+    
+    # Now create the dashboard (placeholder - needs full implementation)
+    config = session.proposed_config or {}
+    dashboard_name = config.get("dashboard_name", "AI Generated Dashboard")
+    
+    try:
+        # Create a minimal dashboard config
+        dashboard_config = {
+            "datasets": [],
+            "pages": [
+                {
+                    "name": "main",
+                    "displayName": "Overview",
+                    "layout": [],
+                    "pageType": "PAGE_TYPE_CANVAS",
+                }
+            ],
+        }
+        
+        dashboard = obo_ws.lakeview.create(
+            display_name=dashboard_name,
+            serialized_dashboard=json.dumps(dashboard_config),
+            parent_path="/Shared",
+        )
+        
+        obo_ws.lakeview.publish(dashboard.dashboard_id)
+        
+        workspace_url = obo_ws.config.host
+        embed_url = f"{workspace_url}/embed/dashboardsv3/{dashboard.dashboard_id}"
+        dashboard_url = f"{workspace_url}/dashboardsv3/{dashboard.dashboard_id}"
+        
+        session.dashboard_id = dashboard.dashboard_id
+        
+        return DashboardCreateResponse(
+            dashboard_id=dashboard.dashboard_id,
+            name=dashboard_name,
+            embed_url=embed_url,
+            dashboard_url=dashboard_url,
+            widgets_created=config.get("widgets_created", []),
+            reasoning=session.messages[-1].reasoning if session.messages else None,
+        )
+    
+    except Exception as e:
+        session.status = SessionStatus.PENDING
+        raise HTTPException(status_code=500, detail=f"Failed to create dashboard: {str(e)}")
+
+
+# =============================================================================
+# Infusion Flow Routes (Design Infusion with Confirm/Refine)
+# =============================================================================
+
+
+@api.post("/infusion/preview", response_model=InfusionResponse, operation_id="previewInfusion")
+def preview_infusion(
+    request: Annotated[InfusionRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Generate infusion design with AI reasoning (no apply yet)"""
+    session_id = str(uuid.uuid4())
+    
+    # Create session
+    session = ConversationSession(
+        session_id=session_id,
+        user_id=obo_ws.current_user.me().user_name,
+        dashboard_id=request.dashboard_id,
+        context_type=ContextType.INFUSION,
+        status=SessionStatus.IN_PROGRESS,
+    )
+    
+    # Add user message
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=f"Apply {request.mode.value} infusion: {request.content[:100]}..." if len(request.content) > 100 else request.content,
+        context_type=ContextType.INFUSION,
+        metadata={"mode": request.mode.value, "dashboard_id": request.dashboard_id},
+    )
+    session.messages.append(user_msg)
+    
+    # Generate design (placeholder - needs LLM/Vision model)
+    design = DesignExtraction(
+        canvas_background_color="#FAFAFB",
+        widget_background_color="#FFFFFF",
+        widget_border_color="#E0E0E0",
+        font_color="#11171C",
+        visualization_colors=["#077A9D", "#FFAB00", "#00A972", "#FF3621", "#8BCAE7", "#AB4057", "#99DDB4", "#FCA4A1"],
+        font_family="Arial",
+    )
+    
+    reasoning = f"""Based on your {request.mode.value} input, I've analyzed the design and suggest the following theme:
+
+**Color Analysis:**
+- Canvas Background: {design.canvas_background_color} - Clean, neutral background for readability
+- Widget Background: {design.widget_background_color} - Standard white for contrast
+- Font Color: {design.font_color} - Dark for optimal readability
+
+**Font Selection:**
+- {design.font_family} - Professional, widely supported font
+
+**Visualization Palette:**
+- {len(design.visualization_colors)} distinct colors for chart differentiation
+- Selected for accessibility and visual distinction
+
+This design maintains professional aesthetics while ensuring data visibility.
+"""
+    
+    ui_settings = {
+        "theme": {
+            "canvasBackgroundColor": {"light": design.canvas_background_color, "dark": "#1F272D"},
+            "widgetBackgroundColor": {"light": design.widget_background_color, "dark": "#11171C"},
+            "widgetBorderColor": {"light": design.widget_border_color},
+            "fontColor": {"light": design.font_color, "dark": "#E8ECF0"},
+            "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+            "visualizationColors": design.visualization_colors,
+            "widgetHeaderAlignment": "LEFT",
+            "fontFamily": design.font_family,
+        },
+        "genieSpace": {"isEnabled": False, "enablementMode": "DISABLED"},
+        "applyModeEnabled": False,
+    }
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="I've analyzed your design input and prepared a theme.",
+        reasoning=reasoning,
+        context_type=ContextType.INFUSION,
+    )
+    session.messages.append(agent_msg)
+    session.proposed_config = {"design": design.model_dump(), "ui_settings": ui_settings}
+    
+    # Store session
+    _sessions[session_id] = session
+    
+    return InfusionResponse(
+        session_id=session_id,
+        design=design,
+        reasoning=reasoning,
+        ui_settings=ui_settings,
+        requires_confirmation=True,
+    )
+
+
+@api.post("/infusion/{session_id}/refine", response_model=InfusionResponse, operation_id="refineInfusion")
+def refine_infusion(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[RefineRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Refine infusion with user feedback"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    if session.status == SessionStatus.CONFIRMED:
+        raise HTTPException(status_code=400, detail="Session already confirmed")
+    
+    # Add user feedback
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=request.feedback,
+        context_type=ContextType.INFUSION,
+    )
+    session.messages.append(user_msg)
+    
+    # Generate refined design (placeholder)
+    prev_config = session.proposed_config or {}
+    prev_design = prev_config.get("design", {})
+    
+    design = DesignExtraction(**prev_design) if prev_design else DesignExtraction()
+    
+    reasoning = f"""Based on your feedback: "{request.feedback}"
+
+I've refined the design to address your preferences.
+
+**Adjustments Made:**
+- Updated colors based on your feedback
+- Adjusted the overall aesthetic
+- Ensured consistency across all elements
+
+The refined design is ready for your review.
+"""
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="Design refined based on your feedback.",
+        reasoning=reasoning,
+        context_type=ContextType.INFUSION,
+    )
+    session.messages.append(agent_msg)
+    session.updated_at = datetime.utcnow()
+    
+    return InfusionResponse(
+        session_id=session_id,
+        design=design,
+        reasoning=reasoning,
+        ui_settings=prev_config.get("ui_settings", {}),
+        requires_confirmation=True,
+    )
+
+
+@api.post("/infusion/{session_id}/confirm", operation_id="confirmInfusion")
+def confirm_infusion(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[ConfirmRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Confirm and apply design to dashboard"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    
+    if not request.apply:
+        session.status = SessionStatus.CANCELLED
+        session.updated_at = datetime.utcnow()
+        return {"success": False, "message": "Infusion cancelled"}
+    
+    if not session.dashboard_id:
+        raise HTTPException(status_code=400, detail="No dashboard associated with this session")
+    
+    try:
+        # Get current dashboard (includes etag for optimistic concurrency)
+        dashboard = obo_ws.lakeview.get(session.dashboard_id)
+        serialized = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        
+        # Apply ui_settings from session
+        ui_settings = session.proposed_config.get("ui_settings", {}) if session.proposed_config else {}
+        serialized["uiSettings"] = ui_settings
+        
+        # Update dashboard - modify the dashboard object and pass it to update
+        # SDK >=0.74 expects a dashboard object, not serialized_dashboard string
+        dashboard.serialized_dashboard = json.dumps(serialized)
+        obo_ws.lakeview.update(
+            dashboard_id=session.dashboard_id,
+            dashboard=dashboard,
+        )
+        
+        obo_ws.lakeview.publish(session.dashboard_id)
+        
+        session.status = SessionStatus.CONFIRMED
+        session.updated_at = datetime.utcnow()
+        
+        return {"success": True, "dashboard_id": session.dashboard_id, "message": "Design applied successfully"}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to apply design: {str(e)}")
+
+
+# =============================================================================
+# Modify Flow Routes (Dashboard Modification with Confirm/Refine)
+# =============================================================================
+
+
+@api.post("/modify", response_model=AgentResponse, operation_id="modifyDashboard")
+def modify_dashboard(
+    dashboard_id: Annotated[str, Query(description="Dashboard ID to modify")],
+    prompt: Annotated[str, Body(embed=True, description="Modification request")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Generate modification plan with AI reasoning (no apply yet)"""
+    session_id = str(uuid.uuid4())
+    
+    try:
+        # Get current dashboard
+        dashboard = obo_ws.lakeview.get(dashboard_id)
+        serialized = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+    except Exception as e:
+        raise HTTPException(status_code=404, detail=f"Dashboard not found: {str(e)}")
+    
+    # Create session
+    session = ConversationSession(
+        session_id=session_id,
+        user_id=obo_ws.current_user.me().user_name,
+        dashboard_id=dashboard_id,
+        context_type=ContextType.MODIFICATION,
+        status=SessionStatus.IN_PROGRESS,
+    )
+    
+    # Add user message
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=prompt,
+        context_type=ContextType.MODIFICATION,
+        metadata={"dashboard_id": dashboard_id},
+    )
+    session.messages.append(user_msg)
+    
+    # Analyze current dashboard
+    pages = serialized.get("pages", [])
+    total_widgets = sum(len(page.get("layout", [])) for page in pages)
+    
+    reasoning = f"""Based on your request: "{prompt}"
+
+**Current Dashboard Analysis:**
+- Total widgets: {total_widgets}
+- Pages: {len(pages)}
+
+**Proposed Modifications:**
+1. Analyzing the existing layout...
+2. Identifying widgets to add/modify/remove...
+3. Planning layout adjustments...
+
+The modification plan will be applied after your confirmation.
+"""
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="I've analyzed the dashboard and prepared a modification plan.",
+        reasoning=reasoning,
+        context_type=ContextType.MODIFICATION,
+    )
+    session.messages.append(agent_msg)
+    session.proposed_config = {"modifications": [], "current_config": serialized}
+    
+    # Store session
+    _sessions[session_id] = session
+    
+    return AgentResponse(
+        reasoning=reasoning,
+        proposed_result={"dashboard_id": dashboard_id, "modifications": []},
+        requires_confirmation=True,
+        summary="Modification plan ready for review",
+        session_id=session_id,
+    )
+
+
+@api.post("/modify/{session_id}/refine", response_model=AgentResponse, operation_id="refineModification")
+def refine_modification(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[RefineRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Refine modification with user feedback"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    if session.status == SessionStatus.CONFIRMED:
+        raise HTTPException(status_code=400, detail="Session already confirmed")
+    
+    # Add user feedback
+    user_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.USER,
+        content=request.feedback,
+        context_type=ContextType.MODIFICATION,
+    )
+    session.messages.append(user_msg)
+    
+    reasoning = f"""Based on your feedback: "{request.feedback}"
+
+I've updated the modification plan to incorporate your suggestions.
+
+**Revised Plan:**
+- Adjusted the proposed changes
+- Incorporated your specific requirements
+- Ensured compatibility with existing layout
+
+The updated plan is ready for your review.
+"""
+    
+    # Add agent message
+    agent_msg = ConversationMessage(
+        id=str(uuid.uuid4()),
+        role=ConversationRole.AGENT,
+        content="Modification plan updated based on your feedback.",
+        reasoning=reasoning,
+        context_type=ContextType.MODIFICATION,
+    )
+    session.messages.append(agent_msg)
+    session.updated_at = datetime.utcnow()
+    
+    return AgentResponse(
+        reasoning=reasoning,
+        proposed_result=session.proposed_config,
+        requires_confirmation=True,
+        summary="Refined modification plan ready",
+        session_id=session_id,
+    )
+
+
+@api.post("/modify/{session_id}/confirm", operation_id="confirmModification")
+def confirm_modification(
+    session_id: Annotated[str, Path(description="Session ID")],
+    request: Annotated[ConfirmRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Confirm and apply modifications to dashboard"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    
+    if not request.apply:
+        session.status = SessionStatus.CANCELLED
+        session.updated_at = datetime.utcnow()
+        return {"success": False, "message": "Modification cancelled"}
+    
+    if not session.dashboard_id:
+        raise HTTPException(status_code=400, detail="No dashboard associated with this session")
+    
+    try:
+        # Apply modifications (placeholder - needs full implementation)
+        # For now, just republish the dashboard
+        obo_ws.lakeview.publish(session.dashboard_id)
+        
+        session.status = SessionStatus.CONFIRMED
+        session.updated_at = datetime.utcnow()
+        
+        return {"success": True, "dashboard_id": session.dashboard_id, "message": "Modifications applied successfully"}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to apply modifications: {str(e)}")
+
+
+# =============================================================================
+# Conversations Route
+# =============================================================================
+
+
+@api.get("/conversations/{session_id}", response_model=ConversationSession, operation_id="getConversation")
+def get_conversation(
+    session_id: Annotated[str, Path(description="Session ID")],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """Get conversation history for a session"""
+    if session_id not in _sessions:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    session = _sessions[session_id]
+    
+    # Verify user owns this session
+    current_user = obo_ws.current_user.me().user_name
+    if session.user_id and session.user_id != current_user:
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    return session

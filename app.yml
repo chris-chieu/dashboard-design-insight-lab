@@ -1,1 +1,32 @@
+# Databricks Apps Configuration for Intelligent Embedded Dashboard
+# This file defines the app runtime configuration
+
 command: ["uvicorn", "new_intelligent_embedded_dashboard.backend.app:app", "--workers", "2"]
+
+# Environment variables for the application
+# Use 'value' for static values, 'valueFrom' for secrets/resources
+env:
+  # SQL Warehouse ID - reference from bound sql_warehouse resource
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql_warehouse
+  
+  # PAT Token for Databricks API access (fallback for OBO)
+  # Reference a secret from Databricks secret scope
+  - name: DATABRICKS_TOKEN
+    valueFrom: secret
+  
+  # Default Unity Catalog settings (static values)
+  - name: DATABRICKS_CATALOG
+    value: "main"
+  - name: DATABRICKS_SCHEMA
+    value: "default"
+  
+  # LLM Model configuration (static values)
+  - name: DATABRICKS_LLM_MODEL
+    value: "databricks-claude-sonnet-4"
+  - name: DATABRICKS_VISION_MODEL
+    value: "databricks-claude-sonnet-4"
+  
+  # Dashboard storage path
+  - name: DATABRICKS_DASHBOARD_PATH
+    value: "/Shared"
