@@ -2967,7 +2967,7 @@ export const useApplyInfusion = <
 };
 
 /**
- * Analyze dashboard widgets and return metrics insights
+ * Analyze dashboard widgets and return metrics insights using LLM
  * @summary Discover Metrics
  */
 export const discoverMetrics = (

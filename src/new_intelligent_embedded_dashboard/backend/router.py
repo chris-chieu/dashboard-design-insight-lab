@@ -52,6 +52,12 @@ from .models import (
 from .dependencies import get_obo_ws, get_llm_client
 from .config import conf
 from .services.metrics_discovery import analyze_dashboard_metrics
+from .services.design_infusion import (
+    extract_design_from_image,
+    generate_design_from_prompt,
+    generate_design_with_analysis,
+    refine_design_from_feedback,
+)
 
 api = APIRouter(prefix=conf.api_prefix)
 
@@ -895,6 +901,7 @@ def confirm_generation(
 def preview_infusion(
     request: Annotated[InfusionRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
 ):
     """Generate infusion design with AI reasoning (no apply yet)"""
     session_id = str(uuid.uuid4())
@@ -918,47 +925,100 @@ def preview_infusion(
     )
     session.messages.append(user_msg)
     
-    # Generate design (placeholder - needs LLM/Vision model)
+    # Get dashboard config for context-aware design generation
+    dashboard_config = None
+    if request.dashboard_id:
+        try:
+            dashboard = obo_ws.lakeview.get(request.dashboard_id)
+            if dashboard.serialized_dashboard:
+                dashboard_config = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        except Exception:
+            pass  # Continue without dashboard context
+    
+    # Generate design using LLM based on mode
+    if request.mode.value == "image":
+        # Use vision LLM to extract design from image
+        result, ui_settings_data = extract_design_from_image(
+            contents=request.content,
+            filename="uploaded_image.jpg",
+            llm_client=llm_client,
+        )
+    else:
+        # Use LLM to generate design from text prompt
+        if dashboard_config:
+            # Use analysis-aware generation for better context
+            analysis, reasoning_data, ui_settings_data, analysis_text, reasoning_text = generate_design_with_analysis(
+                prompt_text=request.content,
+                dashboard_config=dashboard_config,
+                llm_client=llm_client,
+            )
+            result = reasoning_data if reasoning_data else {"error": "Failed to generate design"}
+        else:
+            result, ui_settings_data = generate_design_from_prompt(
+                prompt_text=request.content,
+                llm_client=llm_client,
+            )
+    
+    # Handle errors from LLM
+    if "error" in result:
+        raise HTTPException(status_code=500, detail=result["error"])
+    
+    # Extract design data from result
+    extracted_data = result.get("extracted_data") or result.get("design", {})
+    
     design = DesignExtraction(
-        canvas_background_color="#FAFAFB",
-        widget_background_color="#FFFFFF",
-        widget_border_color="#E0E0E0",
-        font_color="#11171C",
-        visualization_colors=["#077A9D", "#FFAB00", "#00A972", "#FF3621", "#8BCAE7", "#AB4057", "#99DDB4", "#FCA4A1"],
-        font_family="Arial",
+        canvas_background_color=extracted_data.get("canvasBackgroundColor", "#FAFAFB"),
+        widget_background_color=extracted_data.get("widgetBackgroundColor", "#FFFFFF"),
+        widget_border_color=extracted_data.get("widgetBorderColor", "#E0E0E0"),
+        font_color=extracted_data.get("fontColor", "#11171C"),
+        visualization_colors=extracted_data.get("visualizationColors", ["#077A9D", "#FFAB00", "#00A972", "#FF3621", "#8BCAE7"]),
+        font_family=extracted_data.get("fontFamily", "Arial"),
     )
     
-    reasoning = f"""Based on your {request.mode.value} input, I've analyzed the design and suggest the following theme:
+    # Build reasoning text
+    if "reasoning" in result:
+        reasoning = result["reasoning"]
+    elif "summary" in result:
+        reasoning = f"""**Summary:** {result.get('summary', '')}
+
+**Current Style Feedback:** {result.get('current_style_feedback', '')}
+
+**Design Reasoning:** {result.get('reasoning', '')}"""
+    else:
+        reasoning = f"""Based on your {request.mode.value} input, I've analyzed the design and generated the following theme:
 
 **Color Analysis:**
-- Canvas Background: {design.canvas_background_color} - Clean, neutral background for readability
-- Widget Background: {design.widget_background_color} - Standard white for contrast
-- Font Color: {design.font_color} - Dark for optimal readability
+- Canvas Background: {design.canvas_background_color}
+- Widget Background: {design.widget_background_color}
+- Font Color: {design.font_color}
 
 **Font Selection:**
-- {design.font_family} - Professional, widely supported font
+- {design.font_family}
 
 **Visualization Palette:**
 - {len(design.visualization_colors)} distinct colors for chart differentiation
-- Selected for accessibility and visual distinction
-
-This design maintains professional aesthetics while ensuring data visibility.
 """
     
-    ui_settings = {
-        "theme": {
-            "canvasBackgroundColor": {"light": design.canvas_background_color, "dark": "#1F272D"},
-            "widgetBackgroundColor": {"light": design.widget_background_color, "dark": "#11171C"},
-            "widgetBorderColor": {"light": design.widget_border_color},
-            "fontColor": {"light": design.font_color, "dark": "#E8ECF0"},
-            "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
-            "visualizationColors": design.visualization_colors,
-            "widgetHeaderAlignment": "LEFT",
-            "fontFamily": design.font_family,
-        },
-        "genieSpace": {"isEnabled": False, "enablementMode": "DISABLED"},
-        "applyModeEnabled": False,
-    }
+    # Build ui_settings from the LLM response or construct from design
+    if ui_settings_data and "uiSettings" in ui_settings_data:
+        ui_settings = ui_settings_data["uiSettings"]
+    elif ui_settings_data:
+        ui_settings = ui_settings_data
+    else:
+        ui_settings = {
+            "theme": {
+                "canvasBackgroundColor": {"light": design.canvas_background_color, "dark": "#1F272D"},
+                "widgetBackgroundColor": {"light": design.widget_background_color, "dark": "#11171C"},
+                "widgetBorderColor": {"light": design.widget_border_color},
+                "fontColor": {"light": design.font_color, "dark": "#E8ECF0"},
+                "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+                "visualizationColors": design.visualization_colors,
+                "widgetHeaderAlignment": "LEFT",
+                "fontFamily": design.font_family,
+            },
+            "genieSpace": {"isEnabled": False, "enablementMode": "DISABLED"},
+            "applyModeEnabled": False,
+        }
     
     # Add agent message
     agent_msg = ConversationMessage(
@@ -969,7 +1029,12 @@ This design maintains professional aesthetics while ensuring data visibility.
         context_type=ContextType.INFUSION,
     )
     session.messages.append(agent_msg)
-    session.proposed_config = {"design": design.model_dump(), "ui_settings": ui_settings}
+    session.proposed_config = {
+        "design": design.model_dump(),
+        "ui_settings": ui_settings,
+        "original_prompt": request.content,
+        "previous_reasoning": reasoning,
+    }
     
     # Store session
     _sessions[session_id] = session
@@ -988,6 +1053,7 @@ def refine_infusion(
     session_id: Annotated[str, Path(description="Session ID")],
     request: Annotated[RefineRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
 ):
     """Refine infusion with user feedback"""
     if session_id not in _sessions:
@@ -1006,23 +1072,76 @@ def refine_infusion(
     )
     session.messages.append(user_msg)
     
-    # Generate refined design (placeholder)
+    # Get previous config from session
     prev_config = session.proposed_config or {}
     prev_design = prev_config.get("design", {})
+    original_prompt = prev_config.get("original_prompt", "")
+    previous_reasoning = prev_config.get("previous_reasoning", "")
     
-    design = DesignExtraction(**prev_design) if prev_design else DesignExtraction()
+    # Get dashboard config for context
+    dashboard_config = None
+    if session.dashboard_id:
+        try:
+            dashboard = obo_ws.lakeview.get(session.dashboard_id)
+            if dashboard.serialized_dashboard:
+                dashboard_config = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
+        except Exception:
+            pass
     
-    reasoning = f"""Based on your feedback: "{request.feedback}"
+    # Use LLM to refine the design based on feedback
+    reasoning_data, ui_settings_data, reasoning_text = refine_design_from_feedback(
+        original_prompt=original_prompt,
+        feedback_prompt=request.feedback,
+        previous_reasoning=previous_reasoning,
+        previous_design=prev_design,
+        dashboard_config=dashboard_config or {},
+        llm_client=llm_client,
+    )
+    
+    # Handle errors from LLM
+    if "error" in reasoning_data:
+        raise HTTPException(status_code=500, detail=reasoning_data["error"])
+    
+    # Extract design data from result
+    extracted_data = reasoning_data.get("design", prev_design)
+    
+    design = DesignExtraction(
+        canvas_background_color=extracted_data.get("canvasBackgroundColor") or extracted_data.get("canvas_background_color", "#FAFAFB"),
+        widget_background_color=extracted_data.get("widgetBackgroundColor") or extracted_data.get("widget_background_color", "#FFFFFF"),
+        widget_border_color=extracted_data.get("widgetBorderColor") or extracted_data.get("widget_border_color", "#E0E0E0"),
+        font_color=extracted_data.get("fontColor") or extracted_data.get("font_color", "#11171C"),
+        visualization_colors=extracted_data.get("visualizationColors") or extracted_data.get("visualization_colors", ["#077A9D", "#FFAB00", "#00A972", "#FF3621", "#8BCAE7"]),
+        font_family=extracted_data.get("fontFamily") or extracted_data.get("font_family", "Arial"),
+    )
+    
+    # Build reasoning text
+    reasoning = f"""**Summary:** {reasoning_data.get('summary', '')}
 
-I've refined the design to address your preferences.
+**Previous Style Feedback:** {reasoning_data.get('current_style_feedback', '')}
 
-**Adjustments Made:**
-- Updated colors based on your feedback
-- Adjusted the overall aesthetic
-- Ensured consistency across all elements
-
-The refined design is ready for your review.
+**Refinement Reasoning:** {reasoning_data.get('reasoning', reasoning_text or '')}
 """
+    
+    # Build ui_settings from the LLM response
+    if ui_settings_data and "uiSettings" in ui_settings_data:
+        ui_settings = ui_settings_data["uiSettings"]
+    elif ui_settings_data:
+        ui_settings = ui_settings_data
+    else:
+        ui_settings = {
+            "theme": {
+                "canvasBackgroundColor": {"light": design.canvas_background_color, "dark": "#1F272D"},
+                "widgetBackgroundColor": {"light": design.widget_background_color, "dark": "#11171C"},
+                "widgetBorderColor": {"light": design.widget_border_color},
+                "fontColor": {"light": design.font_color, "dark": "#E8ECF0"},
+                "selectionColor": {"light": "#2272B4", "dark": "#8ACAFF"},
+                "visualizationColors": design.visualization_colors,
+                "widgetHeaderAlignment": "LEFT",
+                "fontFamily": design.font_family,
+            },
+            "genieSpace": {"isEnabled": False, "enablementMode": "DISABLED"},
+            "applyModeEnabled": False,
+        }
     
     # Add agent message
     agent_msg = ConversationMessage(
@@ -1035,11 +1154,19 @@ The refined design is ready for your review.
     session.messages.append(agent_msg)
     session.updated_at = datetime.utcnow()
     
+    # Update session with new design
+    session.proposed_config = {
+        "design": design.model_dump(),
+        "ui_settings": ui_settings,
+        "original_prompt": original_prompt,
+        "previous_reasoning": reasoning,
+    }
+    
     return InfusionResponse(
         session_id=session_id,
         design=design,
         reasoning=reasoning,
-        ui_settings=prev_config.get("ui_settings", {}),
+        ui_settings=ui_settings,
         requires_confirmation=True,
     )
 

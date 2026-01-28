@@ -191,17 +191,29 @@ function ExistingDashboardPage() {
           content,
         });
 
-        setInfusionSessionId(response.data.session_id);
-        setInfusionReasoning(response.data.reasoning);
-        setInfusionDesign(response.data.design);
+        // For image mode: auto-confirm immediately without showing preview
+        if (mode === "image") {
+          await axios.post(`/api/infusion/${response.data.session_id}/confirm`, {
+            apply: true,
+          });
+          toast.success("Design applied successfully!");
+          // Reload dashboard to show updated design
+          handleLoadDashboard();
+          // Don't set reasoning/design - keeps modal in input state
+        } else {
+          // For prompt mode: show preview with confirm/refine options
+          setInfusionSessionId(response.data.session_id);
+          setInfusionReasoning(response.data.reasoning);
+          setInfusionDesign(response.data.design);
+        }
       } catch (error: unknown) {
         const axiosError = error as { response?: { data?: { detail?: string } } };
-        toast.error(axiosError.response?.data?.detail || "Failed to generate design");
+        toast.error(axiosError.response?.data?.detail || "Failed to apply design");
       } finally {
         setIsInfusionLoading(false);
       }
     },
-    [dashboard]
+    [dashboard, handleLoadDashboard]
   );
 
   const handleInfusionConfirm = useCallback(async () => {
