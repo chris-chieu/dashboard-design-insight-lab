@@ -1,4 +1,5 @@
 from databricks.sdk import WorkspaceClient
+from openai import OpenAI
 from typing import Generator
 from sqlmodel import Session
 from .runtime import rt
@@ -22,6 +23,21 @@ def get_workspace_client() -> WorkspaceClient:
 
 # Alias for backward compatibility with existing code using get_obo_ws
 get_obo_ws = get_workspace_client
+
+
+def get_llm_client() -> OpenAI:
+    """
+    Returns the OpenAI-compatible LLM client for Databricks foundation models.
+    
+    This client can be used to call models like databricks-claude-sonnet-4.
+
+    Example usage:
+    @api.get("/generate/")
+    async def generate(llm: Annotated[OpenAI, Depends(get_llm_client)]):
+        response = llm.chat.completions.create(...)
+        ...
+    """
+    return rt.llm_client
 
 
 def get_session() -> Generator[Session, None, None]:

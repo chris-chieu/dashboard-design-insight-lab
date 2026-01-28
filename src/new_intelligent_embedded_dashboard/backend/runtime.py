@@ -2,6 +2,7 @@ import os
 from functools import cached_property
 from databricks.sdk.errors import NotFound
 from sqlalchemy import Engine
+from openai import OpenAI
 from .config import conf, AppConfig
 from databricks.sdk import WorkspaceClient
 from sqlmodel import SQLModel, Session, text
@@ -61,6 +62,30 @@ class Runtime:
         # Fallback: use service principal client
         logger.info("No PAT token found, using SP client for dashboard operations")
         return self.ws_sp
+
+    @cached_property
+    def llm_client(self) -> OpenAI:
+        """
+        OpenAI-compatible client for Databricks foundation models.
+        
+        Uses the workspace URL as base_url and PAT/OAuth token for auth.
+        This allows calling models like databricks-claude-sonnet-4.
+        """
+        workspace_url = self.ws.config.host
+        token = os.environ.get("DATABRICKS_TOKEN")
+        
+        if not token:
+            # Fall back to OAuth token from service principal
+            token = self.ws_sp.config.oauth_token().access_token if hasattr(self.ws_sp.config, 'oauth_token') else None
+        
+        if not token:
+            raise ValueError("No authentication token available for LLM client")
+        
+        logger.info("Creating OpenAI client for Databricks foundation models")
+        return OpenAI(
+            base_url=f"{workspace_url}/serving-endpoints",
+            api_key=token,
+        )
 
     @cached_property
     def engine_url(self) -> str:
