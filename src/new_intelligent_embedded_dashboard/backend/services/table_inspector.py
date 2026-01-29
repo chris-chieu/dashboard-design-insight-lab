@@ -92,7 +92,8 @@ def get_table_columns(
         columns = []
         if table_info.columns:
             for col in table_info.columns:
-                col_type = col.type_name if hasattr(col, 'type_name') else col.type_text
+                # Convert to string to ensure JSON serializable (type_name can be ColumnTypeName enum)
+                col_type = str(col.type_name) if hasattr(col, 'type_name') and col.type_name else col.type_text
                 
                 # Check type_json metadata for metric_view.type
                 is_measure = False

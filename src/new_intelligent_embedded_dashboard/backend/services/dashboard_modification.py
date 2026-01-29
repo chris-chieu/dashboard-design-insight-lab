@@ -119,9 +119,15 @@ def _get_columns_from_dataset(dataset: Dict[str, Any]) -> List[str]:
 def _build_modification_system_prompt(
     current_widgets: List[Dict[str, Any]],
     datasets: List[Dict[str, Any]],
-    available_columns: List[str],
+    columns_metadata: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Build the system prompt for dashboard modification LLM call."""
+    """Build the system prompt for dashboard modification LLM call.
+    
+    Args:
+        current_widgets: List of widget information from dashboard
+        datasets: List of dataset configurations from dashboard
+        columns_metadata: List of column metadata dicts with 'name', 'type', 'comment', 'is_measure'
+    """
     
     # Format current widgets for context - include widget_name for reliable identification
     widgets_summary = []
@@ -165,17 +171,66 @@ def _build_modification_system_prompt(
     
     # Format datasets
     datasets_info = []
+    is_metric_view = False
     for ds in datasets:
         ds_name = ds.get("name", "unknown")
         if "asset_name" in ds:
             datasets_info.append(f"- {ds_name}: Metric View from {ds['asset_name']}")
+            is_metric_view = True
         else:
             query_lines = ds.get("queryLines", [])
             query_preview = " ".join(query_lines)[:100] + "..." if query_lines else "N/A"
             datasets_info.append(f"- {ds_name}: Query: {query_preview}")
     
     datasets_str = "\n".join(datasets_info) if datasets_info else "No datasets found"
-    columns_str = ", ".join(available_columns) if available_columns else "Unknown"
+    
+    # Format columns with types and comments
+    if columns_metadata and isinstance(columns_metadata, list) and len(columns_metadata) > 0:
+        measure_columns = [col['name'] for col in columns_metadata if col.get('is_measure', False)]
+        dimension_columns = [col['name'] for col in columns_metadata if not col.get('is_measure', False)]
+        
+        # Build detailed column info with types and comments
+        columns_detail_lines = []
+        for col in columns_metadata:
+            col_name = col.get('name', 'unknown')
+            col_type = col.get('type', 'unknown')
+            col_comment = col.get('comment', '')
+            is_measure = col.get('is_measure', False)
+            
+            marker = "[MEASURE]" if is_measure else "[DIMENSION]"
+            if col_comment and col_comment != "No description available":
+                columns_detail_lines.append(f"  - {col_name} ({col_type}) {marker}: {col_comment}")
+            else:
+                columns_detail_lines.append(f"  - {col_name} ({col_type}) {marker}")
+        
+        columns_str = "\n".join(columns_detail_lines)
+        
+        # Build column type guidance based on whether it's a metric view
+        if is_metric_view and measure_columns:
+            column_type_guidance = f"""
+## COLUMN TYPE GUIDANCE (METRIC VIEW)
+
+**MEASURE COLUMNS** (pre-aggregated): {', '.join(measure_columns)}
+- These are ALREADY AGGREGATED metrics
+- For counters/charts: Use aggregation "NONE" (applies MEASURE() function)
+- NEVER use SUM/AVG/COUNT on measure columns - this would double-aggregate!
+
+**DIMENSION COLUMNS** (for grouping/filtering): {', '.join(dimension_columns)}
+- Use for: filtering, grouping (x_column, y_column, color_column in charts)
+- Use for: COUNT aggregations only
+- Use for: table widgets (ONLY dimension columns in tables!)"""
+        else:
+            column_type_guidance = """
+## COLUMN TYPE GUIDANCE
+
+Use column types to choose appropriate aggregations:
+- **NUMERIC types** (BIGINT, DOUBLE, DECIMAL, INT, FLOAT): Use for SUM/AVG/MAX/MIN aggregations
+- **TIMESTAMP/DATE types**: Use for line chart x_column with time_granularity
+- **STRING/CATEGORICAL types**: Use for grouping, filtering, and COUNT-only aggregations
+- **INT/BIGINT columns named 'month', 'year', 'day'**: These are NUMERIC IDs, NOT timestamps! Use as categories, not for time_granularity."""
+    else:
+        columns_str = "Column metadata not available"
+        column_type_guidance = ""
     
     return f"""You are a dashboard modification expert. You analyze existing dashboards and generate modification plans based on user requests.
 
@@ -187,7 +242,9 @@ def _build_modification_system_prompt(
 **Datasets:**
 {datasets_str}
 
-**Available Columns (if known):** {columns_str}
+**Available Columns (with types and descriptions):**
+{columns_str}
+{column_type_guidance}
 
 ## YOUR TASK
 
@@ -239,6 +296,13 @@ Respond with valid JSON in this structure:
             }}
         ]
     }},
+    "columns": [
+        {{
+            "displayName": "new_column_name",
+            "expression": "timediff(MINUTE, created_time, resolution_time)",
+            "description": "Time to resolution in minutes"
+        }}
+    ],
     "layout_adjustments": {{
         "reposition": [
             {{
@@ -323,7 +387,45 @@ If the dataset is a "Metric View" (indicated in Datasets section above):
 - For measure columns, ALWAYS use `"aggregation": "NONE"` - this applies MEASURE() function
 - NEVER use SUM/AVG/COUNT on measure columns - this would double-aggregate and cause errors
 - Dimension columns (non-measures) can be used for grouping, filtering, and COUNT aggregations
-- Look at existing widgets to identify which columns use MEASURE() - those are measure columns"""
+- Look at existing widgets to identify which columns use MEASURE() - those are measure columns
+
+## CALCULATED COLUMNS
+
+If a widget needs a column that doesn't exist, you can CREATE a calculated column using SQL expressions.
+This is useful for:
+- Time differences (SLA metrics, duration calculations)
+- Mathematical transformations
+- Conditional logic
+- String manipulations
+
+**Use calculated_columns when:**
+- The user asks for a metric that requires computation (e.g., "average response time", "time to resolution")
+- You need to derive a value from existing columns
+- The column they need doesn't exist but can be computed
+
+**Supported SQL functions in expressions:**
+- `timediff(unit, start_timestamp, end_timestamp)` - Time difference (MINUTE, HOUR, DAY, MONTH, YEAR)
+- `datediff(unit, start_date, end_date)` - Date difference
+- Basic math: `+`, `-`, `*`, `/`
+- `CASE WHEN ... THEN ... ELSE ... END`
+- `COALESCE(col1, col2)`
+- `CONCAT(str1, str2)`
+
+**Example columns (add to the "columns" array in your response):**
+```json
+{{
+    "displayName": "resolution_time_minutes",
+    "expression": "timediff(MINUTE, created_time, resolution_time)",
+    "description": "Time from ticket creation to resolution in minutes"
+}}
+{{
+    "displayName": "is_sla_breached",
+    "expression": "CASE WHEN timediff(MINUTE, created_time, first_response_time) > expected_sla THEN 1 ELSE 0 END",
+    "description": "Whether SLA was breached (1=yes, 0=no)"
+}}
+```
+
+**IMPORTANT:** After creating a column, you can reference it by displayName in widget configurations (value_column, x_column, etc.)"""
 
 
 def _extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
@@ -381,6 +483,7 @@ def analyze_modification_request(
     prompt: str,
     dashboard_config: Dict[str, Any],
     llm_client: Any,
+    columns_metadata: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """
     Analyze a modification request using LLM.
@@ -389,6 +492,7 @@ def analyze_modification_request(
         prompt: User's modification request
         dashboard_config: Current dashboard configuration
         llm_client: OpenAI-compatible LLM client
+        columns_metadata: Optional list of column info dicts with 'name', 'type', 'comment', 'is_measure'
         
     Returns:
         Tuple of (modification_plan, reasoning_text)
@@ -401,19 +505,17 @@ def analyze_modification_request(
     
     logger.info(f"Found {len(current_widgets)} widgets and {len(datasets)} datasets in current dashboard")
     
-    # Try to extract columns from datasets (simplified)
-    available_columns = []
-    for ds in datasets:
-        fields = ds.get("fields", [])
-        for field in fields:
-            if isinstance(field, dict) and "name" in field:
-                available_columns.append(field["name"])
+    # Log columns metadata info
+    if columns_metadata:
+        logger.info(f"Using columns metadata with {len(columns_metadata)} columns")
+    else:
+        logger.info("No columns metadata provided - LLM will have limited column type information")
     
     # Build system prompt
     system_prompt = _build_modification_system_prompt(
         current_widgets=current_widgets,
         datasets=datasets,
-        available_columns=available_columns,
+        columns_metadata=columns_metadata,
     )
     
     try:
@@ -490,6 +592,7 @@ def refine_modification_request(
     previous_plan: Dict[str, Any],
     dashboard_config: Dict[str, Any],
     llm_client: Any,
+    columns_metadata: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """
     Refine a modification plan based on user feedback.
@@ -500,6 +603,7 @@ def refine_modification_request(
         previous_plan: Previous modification plan
         dashboard_config: Current dashboard configuration
         llm_client: OpenAI-compatible LLM client
+        columns_metadata: Optional list of column info dicts with 'name', 'type', 'comment', 'is_measure'
         
     Returns:
         Tuple of (refined_modification_plan, reasoning_text)
@@ -509,13 +613,12 @@ def refine_modification_request(
     # Extract current state
     current_widgets = _extract_current_widgets(dashboard_config)
     datasets = _extract_datasets(dashboard_config)
-    available_columns = []
     
-    # Build refinement prompt
+    # Build refinement prompt with columns metadata
     system_prompt = _build_modification_system_prompt(
         current_widgets=current_widgets,
         datasets=datasets,
-        available_columns=available_columns,
+        columns_metadata=columns_metadata,
     )
     
     # Add context about previous plan
@@ -736,6 +839,40 @@ def apply_modifications(
     # Get dataset info for creating widgets
     datasets = updated_config.get("datasets", [])
     default_dataset_name = datasets[0].get("name") if datasets else "default"
+    
+    # Step 0: Add custom expression columns to the first dataset
+    new_columns = modification_plan.get("columns", [])
+    if new_columns and datasets:
+        logger.info(f"Adding {len(new_columns)} custom expression columns to dataset")
+        
+        # Get or create the columns array in the first dataset
+        if "columns" not in datasets[0]:
+            datasets[0]["columns"] = []
+        
+        existing_col_names = {col.get("displayName", "") for col in datasets[0]["columns"]}
+        
+        for new_col in new_columns:
+            col_name = new_col.get("displayName", "")
+            col_expression = new_col.get("expression", "")
+            col_description = new_col.get("description", "")
+            
+            if not col_name or not col_expression:
+                logger.warning(f"Skipping column with missing displayName or expression: {new_col}")
+                continue
+            
+            # Skip if column already exists
+            if col_name in existing_col_names:
+                logger.info(f"Column '{col_name}' already exists, skipping")
+                continue
+            
+            # Add the custom expression column
+            datasets[0]["columns"].append({
+                "displayName": col_name,
+                "description": col_description,
+                "expression": col_expression
+            })
+            existing_col_names.add(col_name)
+            logger.info(f"Added column: {col_name} = {col_expression}")
     
     # Log existing widgets for debugging (name and title)
     existing_widgets_info = [

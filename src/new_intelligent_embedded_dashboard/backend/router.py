@@ -65,6 +65,7 @@ from .services.dashboard_modification import (
     refine_modification_request,
     apply_modifications,
 )
+from .services.table_inspector import get_table_columns
 
 api = APIRouter(prefix=conf.api_prefix)
 
@@ -1268,22 +1269,56 @@ def modify_dashboard(
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Dashboard not found: {str(e)}")
     
-    # Use LLM to analyze modification request
+    # Extract column metadata from datasets for LLM context
+    columns_metadata = []
+    datasets = serialized.get("datasets", [])
+    for dataset in datasets:
+        table_name = None
+        
+        # For metric views, get table name from asset_name
+        if "asset_name" in dataset:
+            table_name = dataset["asset_name"]
+        # For SQL-based datasets, try to extract table from queryLines
+        elif "queryLines" in dataset:
+            query = " ".join(dataset.get("queryLines", []))
+            # Extract table name from "FROM `catalog`.`schema`.`table`" or "FROM catalog.schema.table"
+            import re
+            # Match backtick-quoted or unquoted three-part names
+            match = re.search(r'FROM\s+[`"]?(\w+)[`"]?\s*\.\s*[`"]?(\w+)[`"]?\s*\.\s*[`"]?(\w+)[`"]?', query, re.IGNORECASE)
+            if match:
+                table_name = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+        
+        if table_name:
+            try:
+                cols, _, _, is_metric_view = get_table_columns(obo_ws, table_name)
+                # Extend with unique columns (avoid duplicates if multiple datasets use same table)
+                existing_names = {c['name'] for c in columns_metadata}
+                for col in cols:
+                    if col['name'] not in existing_names:
+                        columns_metadata.append(col)
+                        existing_names.add(col['name'])
+            except Exception as e:
+                # Log but continue - we can still do modification without column metadata
+                pass
+    
+    # Use LLM to analyze modification request with column metadata
     modification_plan, reasoning = analyze_modification_request(
         prompt=prompt,
         dashboard_config=serialized,
         llm_client=llm_client,
+        columns_metadata=columns_metadata if columns_metadata else None,
     )
     
     # Check for errors
     if "error" in modification_plan:
         raise HTTPException(status_code=500, detail=modification_plan["error"])
     
-    # Create session in database with proposed config
+    # Create session in database with proposed config (include columns_metadata for refine)
     proposed_config = {
         "modification_plan": modification_plan,
         "current_config": serialized,
         "original_prompt": prompt,
+        "columns_metadata": columns_metadata,
     }
     
     conv_session = db_service.create_conversation_session(
@@ -1343,11 +1378,12 @@ def refine_modification(
     if conv_session.status == "confirmed":
         raise HTTPException(status_code=400, detail="Session already confirmed")
     
-    # Get previous plan and config from session
+    # Get previous plan, config, and columns_metadata from session
     prev_config = conv_session.proposed_config or {}
     previous_plan = prev_config.get("modification_plan", {})
     current_config = prev_config.get("current_config", {})
     original_prompt = prev_config.get("original_prompt", "")
+    columns_metadata = prev_config.get("columns_metadata", [])
     
     # Add user feedback message to database
     db_service.add_user_message(
@@ -1357,13 +1393,14 @@ def refine_modification(
         context_type="modification",
     )
     
-    # Use LLM to refine the modification plan
+    # Use LLM to refine the modification plan with column metadata
     refined_plan, reasoning = refine_modification_request(
         original_prompt=original_prompt,
         feedback=request.feedback,
         previous_plan=previous_plan,
         dashboard_config=current_config,
         llm_client=llm_client,
+        columns_metadata=columns_metadata if columns_metadata else None,
     )
     
     # Check for errors
@@ -1379,11 +1416,12 @@ def refine_modification(
         context_type="modification",
     )
     
-    # Update session with refined plan in database
+    # Update session with refined plan in database (preserve columns_metadata)
     new_proposed_config = {
         "modification_plan": refined_plan,
         "current_config": current_config,
         "original_prompt": original_prompt,
+        "columns_metadata": columns_metadata,
     }
     
     db_service.update_conversation_session(
