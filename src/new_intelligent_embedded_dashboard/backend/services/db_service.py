@@ -104,6 +104,69 @@ def delete_dashboard_state(session: Session, dashboard_id: str) -> bool:
     return True
 
 
+def get_or_create_dashboard_state(
+    session: Session,
+    dashboard_id: str,
+    user_id: str,
+    name: str,
+    embed_url: str | None = None,
+    dashboard_url: str | None = None,
+    genie_enabled: bool = False,
+    table_name: str | None = None,
+    ui_settings: dict[str, Any] | None = None,
+    serialized_config: dict[str, Any] | None = None,
+) -> tuple[DashboardStateTable, bool]:
+    """
+    Get an existing dashboard state or create a new one.
+    
+    This is useful when loading external dashboards that may not exist
+    in our tracking table yet.
+    
+    Args:
+        session: Database session
+        dashboard_id: Databricks dashboard ID
+        user_id: User who is accessing/owns the dashboard
+        name: Dashboard display name
+        embed_url: Embed URL for iframe
+        dashboard_url: Direct dashboard URL
+        genie_enabled: Whether Genie is enabled
+        table_name: Source table (catalog.schema.table)
+        ui_settings: Dashboard UI settings
+        serialized_config: Full dashboard config
+        
+    Returns:
+        Tuple of (DashboardStateTable, created) where created is True if new
+    """
+    # Check if dashboard already exists
+    existing = get_dashboard_state(session, dashboard_id)
+    if existing:
+        # Optionally update some fields (like serialized_config) on access
+        if serialized_config is not None:
+            existing.serialized_config = serialized_config
+        if ui_settings is not None:
+            existing.ui_settings = ui_settings
+        existing.updated_at = datetime.utcnow()
+        session.add(existing)
+        session.commit()
+        session.refresh(existing)
+        return existing, False
+    
+    # Create new dashboard state
+    dashboard = create_dashboard_state(
+        session=session,
+        dashboard_id=dashboard_id,
+        user_id=user_id,
+        name=name,
+        embed_url=embed_url,
+        dashboard_url=dashboard_url,
+        genie_enabled=genie_enabled,
+        table_name=table_name,
+        ui_settings=ui_settings,
+        serialized_config=serialized_config,
+    )
+    return dashboard, True
+
+
 # =============================================================================
 # User Preference Operations
 # =============================================================================

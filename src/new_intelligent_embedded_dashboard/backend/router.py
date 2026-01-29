@@ -49,14 +49,21 @@ from .models import (
     MetricInsight,
     WidgetType,
 )
-from .dependencies import get_obo_ws, get_llm_client
+from .dependencies import get_obo_ws, get_llm_client, get_session
 from .config import conf
 from .services.metrics_discovery import analyze_dashboard_metrics
+from .services import db_service
+from sqlmodel import Session as DBSession
 from .services.design_infusion import (
     extract_design_from_image,
     generate_design_from_prompt,
     generate_design_with_analysis,
     refine_design_from_feedback,
+)
+from .services.dashboard_modification import (
+    analyze_modification_request,
+    refine_modification_request,
+    apply_modifications,
 )
 
 api = APIRouter(prefix=conf.api_prefix)
@@ -338,6 +345,7 @@ def create_dashboard(
 def get_dashboard(
     dashboard_id: Annotated[str, Path(description="Dashboard ID")],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    db_session: Annotated[DBSession, Depends(get_session)],
 ):
     """Get dashboard details and embed URL"""
     try:
@@ -356,13 +364,32 @@ def get_dashboard(
             try:
                 serialized_config = json.loads(dashboard.serialized_dashboard) if isinstance(dashboard.serialized_dashboard, str) else dashboard.serialized_dashboard
                 genie_space = serialized_config.get("uiSettings", {}).get("genieSpace", {})
-                genie_enabled = genie_space.get("isEnabled", False)
+                # Check both isEnabled boolean and enablementMode string for compatibility
+                genie_enabled = genie_space.get("isEnabled", False) or genie_space.get("enablementMode") == "ENABLED"
+                ui_settings = serialized_config.get("uiSettings")
             except Exception:
                 pass
         
+        # Ensure dashboard is tracked in our database for foreign key relationships
+        # This allows conversation sessions to reference this dashboard
+        user_id = obo_ws.current_user.me().user_name
+        dashboard_name = dashboard.display_name or "Untitled Dashboard"
+        
+        db_service.get_or_create_dashboard_state(
+            session=db_session,
+            dashboard_id=dashboard_id,
+            user_id=user_id,
+            name=dashboard_name,
+            embed_url=embed_url,
+            dashboard_url=dashboard_url,
+            genie_enabled=genie_enabled,
+            ui_settings=ui_settings,
+            serialized_config=serialized_config,
+        )
+        
         return DashboardState(
             dashboard_id=dashboard_id,
-            name=dashboard.display_name or "Untitled Dashboard",
+            name=dashboard_name,
             embed_url=embed_url,
             dashboard_url=dashboard_url,
             genie_enabled=genie_enabled,
@@ -1229,9 +1256,10 @@ def modify_dashboard(
     dashboard_id: Annotated[str, Query(description="Dashboard ID to modify")],
     prompt: Annotated[str, Body(embed=True, description="Modification request")],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
+    db_session: Annotated[DBSession, Depends(get_session)],
 ):
     """Generate modification plan with AI reasoning (no apply yet)"""
-    session_id = str(uuid.uuid4())
     
     try:
         # Get current dashboard
@@ -1240,63 +1268,61 @@ def modify_dashboard(
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Dashboard not found: {str(e)}")
     
-    # Create session
-    session = ConversationSession(
-        session_id=session_id,
+    # Use LLM to analyze modification request
+    modification_plan, reasoning = analyze_modification_request(
+        prompt=prompt,
+        dashboard_config=serialized,
+        llm_client=llm_client,
+    )
+    
+    # Check for errors
+    if "error" in modification_plan:
+        raise HTTPException(status_code=500, detail=modification_plan["error"])
+    
+    # Create session in database with proposed config
+    proposed_config = {
+        "modification_plan": modification_plan,
+        "current_config": serialized,
+        "original_prompt": prompt,
+    }
+    
+    conv_session = db_service.create_conversation_session(
+        session=db_session,
         user_id=obo_ws.current_user.me().user_name,
         dashboard_id=dashboard_id,
-        context_type=ContextType.MODIFICATION,
-        status=SessionStatus.IN_PROGRESS,
+        context_type="modification",
+        status="in_progress",
+        proposed_config=proposed_config,
     )
     
-    # Add user message
-    user_msg = ConversationMessage(
-        id=str(uuid.uuid4()),
-        role=ConversationRole.USER,
+    # Add user message to database
+    db_service.add_user_message(
+        session=db_session,
+        session_id=conv_session.session_id,
         content=prompt,
-        context_type=ContextType.MODIFICATION,
-        metadata={"dashboard_id": dashboard_id},
+        context_type="modification",
+        message_metadata={"dashboard_id": dashboard_id},
     )
-    session.messages.append(user_msg)
     
-    # Analyze current dashboard
-    pages = serialized.get("pages", [])
-    total_widgets = sum(len(page.get("layout", [])) for page in pages)
-    
-    reasoning = f"""Based on your request: "{prompt}"
-
-**Current Dashboard Analysis:**
-- Total widgets: {total_widgets}
-- Pages: {len(pages)}
-
-**Proposed Modifications:**
-1. Analyzing the existing layout...
-2. Identifying widgets to add/modify/remove...
-3. Planning layout adjustments...
-
-The modification plan will be applied after your confirmation.
-"""
-    
-    # Add agent message
-    agent_msg = ConversationMessage(
-        id=str(uuid.uuid4()),
-        role=ConversationRole.AGENT,
+    # Add agent message to database
+    db_service.add_agent_message(
+        session=db_session,
+        session_id=conv_session.session_id,
         content="I've analyzed the dashboard and prepared a modification plan.",
         reasoning=reasoning,
-        context_type=ContextType.MODIFICATION,
+        context_type="modification",
     )
-    session.messages.append(agent_msg)
-    session.proposed_config = {"modifications": [], "current_config": serialized}
-    
-    # Store session
-    _sessions[session_id] = session
     
     return AgentResponse(
         reasoning=reasoning,
-        proposed_result={"dashboard_id": dashboard_id, "modifications": []},
+        proposed_result={
+            "dashboard_id": dashboard_id,
+            "modifications": modification_plan.get("modifications", {}),
+            "summary": modification_plan.get("summary", ""),
+        },
         requires_confirmation=True,
-        summary="Modification plan ready for review",
-        session_id=session_id,
+        summary=modification_plan.get("summary", "Modification plan ready for review"),
+        session_id=conv_session.session_id,
     )
 
 
@@ -1305,52 +1331,76 @@ def refine_modification(
     session_id: Annotated[str, Path(description="Session ID")],
     request: Annotated[RefineRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
+    db_session: Annotated[DBSession, Depends(get_session)],
 ):
     """Refine modification with user feedback"""
-    if session_id not in _sessions:
+    # Get session from database
+    conv_session = db_service.get_conversation_session(db_session, session_id)
+    if not conv_session:
         raise HTTPException(status_code=404, detail="Session not found")
     
-    session = _sessions[session_id]
-    if session.status == SessionStatus.CONFIRMED:
+    if conv_session.status == "confirmed":
         raise HTTPException(status_code=400, detail="Session already confirmed")
     
-    # Add user feedback
-    user_msg = ConversationMessage(
-        id=str(uuid.uuid4()),
-        role=ConversationRole.USER,
+    # Get previous plan and config from session
+    prev_config = conv_session.proposed_config or {}
+    previous_plan = prev_config.get("modification_plan", {})
+    current_config = prev_config.get("current_config", {})
+    original_prompt = prev_config.get("original_prompt", "")
+    
+    # Add user feedback message to database
+    db_service.add_user_message(
+        session=db_session,
+        session_id=session_id,
         content=request.feedback,
-        context_type=ContextType.MODIFICATION,
+        context_type="modification",
     )
-    session.messages.append(user_msg)
     
-    reasoning = f"""Based on your feedback: "{request.feedback}"
-
-I've updated the modification plan to incorporate your suggestions.
-
-**Revised Plan:**
-- Adjusted the proposed changes
-- Incorporated your specific requirements
-- Ensured compatibility with existing layout
-
-The updated plan is ready for your review.
-"""
+    # Use LLM to refine the modification plan
+    refined_plan, reasoning = refine_modification_request(
+        original_prompt=original_prompt,
+        feedback=request.feedback,
+        previous_plan=previous_plan,
+        dashboard_config=current_config,
+        llm_client=llm_client,
+    )
     
-    # Add agent message
-    agent_msg = ConversationMessage(
-        id=str(uuid.uuid4()),
-        role=ConversationRole.AGENT,
+    # Check for errors
+    if "error" in refined_plan:
+        raise HTTPException(status_code=500, detail=refined_plan["error"])
+    
+    # Add agent message to database
+    db_service.add_agent_message(
+        session=db_session,
+        session_id=session_id,
         content="Modification plan updated based on your feedback.",
         reasoning=reasoning,
-        context_type=ContextType.MODIFICATION,
+        context_type="modification",
     )
-    session.messages.append(agent_msg)
-    session.updated_at = datetime.utcnow()
+    
+    # Update session with refined plan in database
+    new_proposed_config = {
+        "modification_plan": refined_plan,
+        "current_config": current_config,
+        "original_prompt": original_prompt,
+    }
+    
+    db_service.update_conversation_session(
+        session=db_session,
+        session_id=session_id,
+        proposed_config=new_proposed_config,
+    )
     
     return AgentResponse(
         reasoning=reasoning,
-        proposed_result=session.proposed_config,
+        proposed_result={
+            "dashboard_id": conv_session.dashboard_id,
+            "modifications": refined_plan.get("modifications", {}),
+            "summary": refined_plan.get("summary", ""),
+        },
         requires_confirmation=True,
-        summary="Refined modification plan ready",
+        summary=refined_plan.get("summary", "Refined modification plan ready"),
         session_id=session_id,
     )
 
@@ -1360,30 +1410,58 @@ def confirm_modification(
     session_id: Annotated[str, Path(description="Session ID")],
     request: Annotated[ConfirmRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    db_session: Annotated[DBSession, Depends(get_session)],
 ):
     """Confirm and apply modifications to dashboard"""
-    if session_id not in _sessions:
+    # Get session from database
+    conv_session = db_service.get_conversation_session(db_session, session_id)
+    if not conv_session:
         raise HTTPException(status_code=404, detail="Session not found")
     
-    session = _sessions[session_id]
-    
     if not request.apply:
-        session.status = SessionStatus.CANCELLED
-        session.updated_at = datetime.utcnow()
+        db_service.cancel_session(db_session, session_id)
         return {"success": False, "message": "Modification cancelled"}
     
-    if not session.dashboard_id:
+    if not conv_session.dashboard_id:
         raise HTTPException(status_code=400, detail="No dashboard associated with this session")
     
     try:
-        # Apply modifications (placeholder - needs full implementation)
-        # For now, just republish the dashboard
-        obo_ws.lakeview.publish(session.dashboard_id)
+        # Get the modification plan and current config from session
+        proposed_config = conv_session.proposed_config or {}
+        modification_plan = proposed_config.get("modification_plan", {})
+        current_config = proposed_config.get("current_config", {})
         
-        session.status = SessionStatus.CONFIRMED
-        session.updated_at = datetime.utcnow()
+        if not current_config:
+            raise HTTPException(status_code=400, detail="No dashboard configuration in session")
         
-        return {"success": True, "dashboard_id": session.dashboard_id, "message": "Modifications applied successfully"}
+        # Apply the modifications to generate updated config
+        updated_config = apply_modifications(
+            dashboard_config=current_config,
+            modification_plan=modification_plan,
+        )
+        
+        # Get the dashboard object (includes etag for optimistic concurrency)
+        dashboard = obo_ws.lakeview.get(conv_session.dashboard_id)
+        
+        # Update the dashboard with the new config
+        dashboard.serialized_dashboard = json.dumps(updated_config)
+        obo_ws.lakeview.update(
+            dashboard_id=conv_session.dashboard_id,
+            dashboard=dashboard,
+        )
+        
+        # Publish the updated dashboard
+        obo_ws.lakeview.publish(conv_session.dashboard_id)
+        
+        # Mark session as confirmed in database
+        db_service.confirm_session(db_session, session_id)
+        
+        return {
+            "success": True,
+            "dashboard_id": conv_session.dashboard_id,
+            "message": "Modifications applied successfully",
+            "modifications_summary": modification_plan.get("summary", ""),
+        }
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to apply modifications: {str(e)}")
