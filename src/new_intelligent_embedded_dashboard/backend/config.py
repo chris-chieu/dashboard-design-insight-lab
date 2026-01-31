@@ -39,7 +39,7 @@ class DatabricksConfig(BaseSettings):
     warehouse_id: str = Field(
         description="Databricks SQL Warehouse ID for query execution",
         validation_alias="DATABRICKS_WAREHOUSE_ID",
-        default="",
+        default="92c59e15a0fdb8f0",
     )
     
     # Default Unity Catalog and Schema

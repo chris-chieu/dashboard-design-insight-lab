@@ -277,6 +277,15 @@ class WidgetSuggestion(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict, description="Widget configuration")
 
 
+class ContextTraceEntry(BaseModel):
+    """Single entry in the context trace for conversational UI"""
+
+    step: str = Field(..., description="Name of the step (e.g., fetch_columns, classify_intent)")
+    source: Literal["system", "llm", "user"] = Field(..., description="Who generated this content")
+    content: str = Field(..., description="The content/reasoning")
+    timestamp: str = Field(..., description="ISO timestamp")
+
+
 class AgentResponse(BaseModel):
     """Response from the AI agent"""
 
@@ -286,6 +295,11 @@ class AgentResponse(BaseModel):
     widgets: list[WidgetSuggestion] = Field(default_factory=list, description="Suggested widgets")
     summary: str | None = Field(None, description="Brief summary of changes")
     session_id: str | None = Field(None, description="Session ID for this interaction")
+    # LangGraph-specific fields
+    intent: str | None = Field(None, description="Classified intent (add, remove, modify, improve)")
+    audience: str | None = Field(None, description="Target audience for improve intent")
+    context_trace: list[ContextTraceEntry] = Field(default_factory=list, description="Full context trace for conversational UI")
+    proposed_changes: list[dict[str, Any]] = Field(default_factory=list, description="List of proposed widget changes")
 
 
 # =============================================================================

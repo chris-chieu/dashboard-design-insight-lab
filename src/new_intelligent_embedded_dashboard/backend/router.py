@@ -13,6 +13,7 @@ Implements routes for:
 
 from typing import Annotated
 import json
+import os
 import time
 import uuid
 from datetime import datetime
@@ -48,6 +49,7 @@ from .models import (
     WidgetDefinition,
     MetricInsight,
     WidgetType,
+    ContextTraceEntry,
 )
 from .dependencies import get_obo_ws, get_llm_client, get_session
 from .config import conf
@@ -60,12 +62,23 @@ from .services.design_infusion import (
     generate_design_with_analysis,
     refine_design_from_feedback,
 )
-from .services.dashboard_modification import (
-    analyze_modification_request,
-    refine_modification_request,
-    apply_modifications,
-)
 from .services.table_inspector import get_table_columns
+
+# Feature flag for LangGraph-based modification
+USE_LANGGRAPH_MODIFICATION = os.getenv("USE_LANGGRAPH_MODIFICATION", "false").lower() == "true"
+
+if USE_LANGGRAPH_MODIFICATION:
+    from .services.dashboard_modification import (
+        analyze_modification_request,
+        refine_modification_request,
+        confirm_modification as langgraph_confirm_modification,
+    )
+else:
+    from .services.dashboard_modification_legacy import (
+        analyze_modification_request,
+        refine_modification_request,
+        apply_modifications,
+    )
 
 api = APIRouter(prefix=conf.api_prefix)
 
@@ -1252,6 +1265,281 @@ def confirm_infusion(
 # =============================================================================
 
 
+def _extract_table_name_from_sql(query: str) -> str | None:
+    """
+    Extract table name from SQL query using multiple patterns.
+    Handles various SQL formatting styles.
+    """
+    import re
+    
+    # Normalize whitespace (replace newlines and multiple spaces with single space)
+    normalized_query = " ".join(query.split())
+    
+    # Pattern 1: Standard format with backticks: FROM `catalog`.`schema`.`table`
+    pattern1 = r'FROM\s+`([^`]+)`\s*\.\s*`([^`]+)`\s*\.\s*`([^`]+)`'
+    match = re.search(pattern1, normalized_query, re.IGNORECASE)
+    if match:
+        return f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    
+    # Pattern 2: Mixed format: FROM `catalog`.`schema`.table or catalog.schema.`table`
+    pattern2 = r'FROM\s+`?([a-zA-Z0-9_]+)`?\s*\.\s*`?([a-zA-Z0-9_]+)`?\s*\.\s*`?([a-zA-Z0-9_]+)`?'
+    match = re.search(pattern2, normalized_query, re.IGNORECASE)
+    if match:
+        return f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+    
+    # Pattern 3: Two-part name (schema.table) - less common but possible
+    pattern3 = r'FROM\s+`?([a-zA-Z0-9_]+)`?\s*\.\s*`?([a-zA-Z0-9_]+)`?(?:\s|$|WHERE|ORDER|GROUP|LIMIT)'
+    match = re.search(pattern3, normalized_query, re.IGNORECASE)
+    if match:
+        # Can't determine full path, return None
+        return None
+    
+    return None
+
+
+def _get_columns_from_query_execution(
+    obo_ws: WorkspaceClient,
+    sql_query: str,
+    warehouse_id: str
+) -> list:
+    """
+    Execute a query with LIMIT 0 to get the actual result schema.
+    This captures all columns including JOINed tables, aliases, and calculated fields.
+    
+    Args:
+        obo_ws: Databricks workspace client
+        sql_query: The SQL query to analyze
+        warehouse_id: SQL warehouse ID for execution
+        
+    Returns:
+        List of column dicts with 'name' and 'type' (no comments/is_measure yet)
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    try:
+        # Clean the query: strip trailing semicolons and whitespace
+        clean_query = sql_query.strip().rstrip(';').strip()
+        
+        # Wrap query to get schema without fetching data
+        schema_query = f"SELECT * FROM ({clean_query}) AS _schema_query LIMIT 0"
+        
+        response = obo_ws.statement_execution.execute_statement(
+            warehouse_id=warehouse_id,
+            statement=schema_query,
+            wait_timeout='30s'
+        )
+        
+        if response.status and response.status.state == StatementState.FAILED:
+            error_msg = str(response.status.error) if response.status.error else "Unknown error"
+            logger.warning(f"Query execution failed for schema extraction: {error_msg}")
+            return []
+        
+        columns = []
+        if response.manifest and response.manifest.schema and response.manifest.schema.columns:
+            for col in response.manifest.schema.columns:
+                columns.append({
+                    'name': col.name,
+                    'type': str(col.type_name) if col.type_name else 'STRING',
+                    'comment': '',
+                    'is_measure': False
+                })
+            logger.debug(f"Extracted {len(columns)} columns from query execution")
+        
+        return columns
+        
+    except Exception as e:
+        logger.warning(f"Failed to get columns from query execution: {str(e)}")
+        return []
+
+
+def _extract_all_table_names_from_sql(sql_query: str) -> list:
+    """
+    Extract ALL table names from a SQL query (including JOINs).
+    Returns fully qualified table names (catalog.schema.table).
+    
+    Args:
+        sql_query: SQL query string
+        
+    Returns:
+        List of fully qualified table names
+    """
+    import re
+    
+    # Remove comments
+    sql_query = re.sub(r'--.*$', '', sql_query, flags=re.MULTILINE)
+    sql_query = re.sub(r'/\*.*?\*/', '', sql_query, flags=re.DOTALL)
+    
+    # Normalize whitespace
+    normalized_query = ' '.join(sql_query.split())
+    
+    tables = []
+    
+    # Pattern to match fully qualified table names after FROM or JOIN
+    # Matches: catalog.schema.table or `catalog`.`schema`.`table` (with backticks)
+    pattern = r'(?:FROM|JOIN)\s+`?([a-zA-Z0-9_]+)`?\s*\.\s*`?([a-zA-Z0-9_]+)`?\s*\.\s*`?([a-zA-Z0-9_]+)`?'
+    
+    for match in re.finditer(pattern, normalized_query, re.IGNORECASE):
+        table_name = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+        if table_name not in tables:
+            tables.append(table_name)
+    
+    return tables
+
+
+def _extract_columns_metadata(obo_ws: WorkspaceClient, serialized: dict, warehouse_id: str = None) -> list:
+    """
+    Extract column metadata from dashboard datasets.
+    
+    Uses a hybrid approach:
+    1. Execute dataset query with LIMIT 0 to get actual result columns
+       (captures JOINs, aliases, calculated fields)
+    2. Enrich with Unity Catalog metadata (comments, is_measure) where available
+    
+    Args:
+        obo_ws: Databricks workspace client
+        serialized: Dashboard serialized config
+        warehouse_id: SQL warehouse ID (falls back to config if not provided)
+        
+    Returns:
+        List of column metadata dicts
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    # Use provided warehouse_id or fall back to config
+    wh_id = warehouse_id or conf.databricks.warehouse_id
+    if not wh_id:
+        logger.warning("No warehouse_id available - falling back to UC-only column extraction")
+        return _extract_columns_metadata_legacy(obo_ws, serialized)
+    
+    columns_metadata = []
+    datasets = serialized.get("datasets", [])
+    
+    logger.info(f"Extracting columns from {len(datasets)} dataset(s) using query execution")
+    
+    for dataset in datasets:
+        dataset_name = dataset.get("displayName", dataset.get("name", "unknown"))
+        sql_query = None
+        
+        # Get the SQL query from the dataset
+        if "asset_name" in dataset:
+            # For metric views, construct a simple SELECT query
+            asset_name = dataset["asset_name"]
+            sql_query = f"SELECT * FROM {asset_name}"
+            logger.debug(f"Dataset '{dataset_name}': Using asset_name = {asset_name}")
+        elif "queryLines" in dataset:
+            sql_query = "".join(dataset.get("queryLines", []))
+            logger.debug(f"Dataset '{dataset_name}': Using queryLines")
+        elif "query" in dataset:
+            sql_query = dataset.get("query", "")
+            logger.debug(f"Dataset '{dataset_name}': Using query field")
+        else:
+            logger.warning(f"Dataset '{dataset_name}': No asset_name, queryLines, or query field found")
+            continue
+        
+        if not sql_query or not sql_query.strip():
+            logger.warning(f"Dataset '{dataset_name}': Empty SQL query")
+            continue
+        
+        # Step 1: Get columns from query execution (captures all columns including JOINs)
+        query_columns = _get_columns_from_query_execution(obo_ws, sql_query, wh_id)
+        
+        if not query_columns:
+            # Fallback to UC-only approach if query execution fails
+            logger.warning(f"Dataset '{dataset_name}': Query execution failed, falling back to UC extraction")
+            table_name = _extract_table_name_from_sql(sql_query) if "asset_name" not in dataset else dataset.get("asset_name")
+            if table_name:
+                try:
+                    cols, _, _, _ = get_table_columns(obo_ws, table_name)
+                    query_columns = cols
+                except Exception as e:
+                    logger.error(f"Dataset '{dataset_name}': UC fallback also failed: {str(e)}")
+                    continue
+        
+        # Step 2: Build UC metadata lookup from all tables in the query
+        uc_columns = {}
+        table_names = _extract_all_table_names_from_sql(sql_query)
+        if "asset_name" in dataset:
+            table_names.append(dataset["asset_name"])
+        
+        for table_name in table_names:
+            try:
+                cols, _, _, _ = get_table_columns(obo_ws, table_name)
+                for col in cols:
+                    # Store by column name for lookup
+                    uc_columns[col['name']] = col
+            except Exception as e:
+                logger.debug(f"Could not get UC metadata for {table_name}: {str(e)}")
+        
+        # Step 3: Enrich query columns with UC metadata
+        existing_names = {c['name'] for c in columns_metadata}
+        added_count = 0
+        
+        for col in query_columns:
+            if col['name'] in existing_names:
+                continue
+            
+            # Enrich with UC metadata if available
+            if col['name'] in uc_columns:
+                uc_col = uc_columns[col['name']]
+                col['comment'] = uc_col.get('comment', '')
+                col['is_measure'] = uc_col.get('is_measure', False)
+            
+            columns_metadata.append(col)
+            existing_names.add(col['name'])
+            added_count += 1
+        
+        logger.info(f"Dataset '{dataset_name}': Added {added_count} columns (query execution + UC enrichment)")
+    
+    logger.info(f"Total columns extracted: {len(columns_metadata)}")
+    if columns_metadata:
+        logger.debug(f"Column names: {[c['name'] for c in columns_metadata]}")
+    
+    return columns_metadata
+
+
+def _extract_columns_metadata_legacy(obo_ws: WorkspaceClient, serialized: dict) -> list:
+    """
+    Legacy column extraction using only Unity Catalog metadata.
+    Used as fallback when warehouse_id is not available.
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    
+    columns_metadata = []
+    datasets = serialized.get("datasets", [])
+    
+    logger.info(f"[Legacy] Extracting columns from {len(datasets)} dataset(s)")
+    
+    for dataset in datasets:
+        dataset_name = dataset.get("displayName", dataset.get("name", "unknown"))
+        table_name = None
+        
+        if "asset_name" in dataset:
+            table_name = dataset["asset_name"]
+        elif "queryLines" in dataset:
+            query = "".join(dataset.get("queryLines", []))
+            table_name = _extract_table_name_from_sql(query)
+        elif "query" in dataset:
+            query = dataset.get("query", "")
+            table_name = _extract_table_name_from_sql(query)
+        
+        if table_name:
+            try:
+                cols, _, _, _ = get_table_columns(obo_ws, table_name)
+                if cols:
+                    existing_names = {c['name'] for c in columns_metadata}
+                    for col in cols:
+                        if col['name'] not in existing_names:
+                            columns_metadata.append(col)
+                            existing_names.add(col['name'])
+            except Exception as e:
+                logger.error(f"Dataset '{dataset_name}': Failed to get columns: {str(e)}")
+    
+    return columns_metadata
+
+
 @api.post("/modify", response_model=AgentResponse, operation_id="modifyDashboard")
 def modify_dashboard(
     dashboard_id: Annotated[str, Query(description="Dashboard ID to modify")],
@@ -1270,99 +1558,131 @@ def modify_dashboard(
         raise HTTPException(status_code=404, detail=f"Dashboard not found: {str(e)}")
     
     # Extract column metadata from datasets for LLM context
-    columns_metadata = []
-    datasets = serialized.get("datasets", [])
-    for dataset in datasets:
-        table_name = None
+    columns_metadata = _extract_columns_metadata(obo_ws, serialized)
+    
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.info(f"Modification request: '{prompt[:100]}...' with {len(columns_metadata)} columns available")
+    if columns_metadata:
+        logger.info(f"Available columns for LLM: {[c['name'] for c in columns_metadata[:20]]}{'...' if len(columns_metadata) > 20 else ''}")
+    else:
+        logger.warning("No columns extracted - LLM will have limited context")
+    
+    if USE_LANGGRAPH_MODIFICATION:
+        # LangGraph-based modification
+        result = analyze_modification_request(
+            prompt=prompt,
+            dashboard_config=serialized,
+            llm_client=llm_client,
+            columns_metadata=columns_metadata,  # Always pass the list, even if empty
+        )
         
-        # For metric views, get table name from asset_name
-        if "asset_name" in dataset:
-            table_name = dataset["asset_name"]
-        # For SQL-based datasets, try to extract table from queryLines
-        elif "queryLines" in dataset:
-            query = " ".join(dataset.get("queryLines", []))
-            # Extract table name from "FROM `catalog`.`schema`.`table`" or "FROM catalog.schema.table"
-            import re
-            # Match backtick-quoted or unquoted three-part names
-            match = re.search(r'FROM\s+[`"]?(\w+)[`"]?\s*\.\s*[`"]?(\w+)[`"]?\s*\.\s*[`"]?(\w+)[`"]?', query, re.IGNORECASE)
-            if match:
-                table_name = f"{match.group(1)}.{match.group(2)}.{match.group(3)}"
+        # Store session info in database
+        proposed_config = {
+            "langgraph_session_id": result.get("session_id"),
+            "current_config": serialized,
+            "original_prompt": prompt,
+            "columns_metadata": columns_metadata,
+        }
         
-        if table_name:
-            try:
-                cols, _, _, is_metric_view = get_table_columns(obo_ws, table_name)
-                # Extend with unique columns (avoid duplicates if multiple datasets use same table)
-                existing_names = {c['name'] for c in columns_metadata}
-                for col in cols:
-                    if col['name'] not in existing_names:
-                        columns_metadata.append(col)
-                        existing_names.add(col['name'])
-            except Exception as e:
-                # Log but continue - we can still do modification without column metadata
-                pass
+        conv_session = db_service.create_conversation_session(
+            session=db_session,
+            user_id=obo_ws.current_user.me().user_name,
+            dashboard_id=dashboard_id,
+            context_type="modification",
+            status="in_progress",
+            proposed_config=proposed_config,
+        )
+        
+        # Convert context trace to ContextTraceEntry models
+        context_trace = [
+            ContextTraceEntry(
+                step=entry.get("step", ""),
+                source=entry.get("source", "system"),
+                content=entry.get("content", ""),
+                timestamp=entry.get("timestamp", ""),
+            )
+            for entry in result.get("context_trace", [])
+        ]
+        
+        return AgentResponse(
+            reasoning=result.get("reasoning", ""),
+            proposed_result={
+                "dashboard_id": dashboard_id,
+                "modifications": {"add": [], "remove": [], "modify": []},  # Will be populated from proposed_changes
+                "summary": result.get("reasoning", ""),
+            },
+            requires_confirmation=True,
+            summary=result.get("reasoning", "Modification plan ready for review"),
+            session_id=conv_session.session_id,
+            intent=result.get("intent"),
+            audience=result.get("audience"),
+            context_trace=context_trace,
+            proposed_changes=result.get("proposed_changes", []),
+        )
     
-    # Use LLM to analyze modification request with column metadata
-    modification_plan, reasoning = analyze_modification_request(
-        prompt=prompt,
-        dashboard_config=serialized,
-        llm_client=llm_client,
-        columns_metadata=columns_metadata if columns_metadata else None,
-    )
-    
-    # Check for errors
-    if "error" in modification_plan:
-        raise HTTPException(status_code=500, detail=modification_plan["error"])
-    
-    # Create session in database with proposed config (include columns_metadata for refine)
-    proposed_config = {
-        "modification_plan": modification_plan,
-        "current_config": serialized,
-        "original_prompt": prompt,
-        "columns_metadata": columns_metadata,
-    }
-    
-    conv_session = db_service.create_conversation_session(
-        session=db_session,
-        user_id=obo_ws.current_user.me().user_name,
-        dashboard_id=dashboard_id,
-        context_type="modification",
-        status="in_progress",
-        proposed_config=proposed_config,
-    )
-    
-    # Add user message to database
-    db_service.add_user_message(
-        session=db_session,
-        session_id=conv_session.session_id,
-        content=prompt,
-        context_type="modification",
-        message_metadata={"dashboard_id": dashboard_id},
-    )
-    
-    # Add agent message to database
-    db_service.add_agent_message(
-        session=db_session,
-        session_id=conv_session.session_id,
-        content="I've analyzed the dashboard and prepared a modification plan.",
-        reasoning=reasoning,
-        context_type="modification",
-    )
-    
-    return AgentResponse(
-        reasoning=reasoning,
-        proposed_result={
-            "dashboard_id": dashboard_id,
-            "modifications": modification_plan.get("modifications", {}),
-            "summary": modification_plan.get("summary", ""),
-        },
-        requires_confirmation=True,
-        summary=modification_plan.get("summary", "Modification plan ready for review"),
-        session_id=conv_session.session_id,
-    )
+    else:
+        # Legacy modification
+        modification_plan, reasoning = analyze_modification_request(
+            prompt=prompt,
+            dashboard_config=serialized,
+            llm_client=llm_client,
+            columns_metadata=columns_metadata if columns_metadata else None,
+        )
+        
+        # Check for errors
+        if "error" in modification_plan:
+            raise HTTPException(status_code=500, detail=modification_plan["error"])
+        
+        # Create session in database with proposed config
+        proposed_config = {
+            "modification_plan": modification_plan,
+            "current_config": serialized,
+            "original_prompt": prompt,
+            "columns_metadata": columns_metadata,
+        }
+        
+        conv_session = db_service.create_conversation_session(
+            session=db_session,
+            user_id=obo_ws.current_user.me().user_name,
+            dashboard_id=dashboard_id,
+            context_type="modification",
+            status="in_progress",
+            proposed_config=proposed_config,
+        )
+        
+        # Add messages to database
+        db_service.add_user_message(
+            session=db_session,
+            session_id=conv_session.session_id,
+            content=prompt,
+            context_type="modification",
+            message_metadata={"dashboard_id": dashboard_id},
+        )
+        
+        db_service.add_agent_message(
+            session=db_session,
+            session_id=conv_session.session_id,
+            content="I've analyzed the dashboard and prepared a modification plan.",
+            reasoning=reasoning,
+            context_type="modification",
+        )
+        
+        return AgentResponse(
+            reasoning=reasoning,
+            proposed_result={
+                "dashboard_id": dashboard_id,
+                "modifications": modification_plan.get("modifications", {}),
+                "summary": modification_plan.get("summary", ""),
+            },
+            requires_confirmation=True,
+            summary=modification_plan.get("summary", "Modification plan ready for review"),
+            session_id=conv_session.session_id,
+        )
 
 
 @api.post("/modify/{session_id}/refine", response_model=AgentResponse, operation_id="refineModification")
-def refine_modification(
+def refine_modification_endpoint(
     session_id: Annotated[str, Path(description="Session ID")],
     request: Annotated[RefineRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
@@ -1378,76 +1698,121 @@ def refine_modification(
     if conv_session.status == "confirmed":
         raise HTTPException(status_code=400, detail="Session already confirmed")
     
-    # Get previous plan, config, and columns_metadata from session
     prev_config = conv_session.proposed_config or {}
-    previous_plan = prev_config.get("modification_plan", {})
-    current_config = prev_config.get("current_config", {})
-    original_prompt = prev_config.get("original_prompt", "")
-    columns_metadata = prev_config.get("columns_metadata", [])
     
-    # Add user feedback message to database
-    db_service.add_user_message(
-        session=db_session,
-        session_id=session_id,
-        content=request.feedback,
-        context_type="modification",
-    )
+    if USE_LANGGRAPH_MODIFICATION:
+        # LangGraph-based refinement
+        langgraph_session_id = prev_config.get("langgraph_session_id")
+        if not langgraph_session_id:
+            raise HTTPException(status_code=400, detail="LangGraph session not found")
+        
+        result = refine_modification_request(
+            feedback=request.feedback,
+            thread_id=langgraph_session_id,
+            llm_client=llm_client,
+        )
+        
+        # Update session
+        prev_config["langgraph_session_id"] = result.get("session_id", langgraph_session_id)
+        db_service.update_conversation_session(
+            session=db_session,
+            session_id=session_id,
+            proposed_config=prev_config,
+        )
+        
+        # Convert context trace
+        context_trace = [
+            ContextTraceEntry(
+                step=entry.get("step", ""),
+                source=entry.get("source", "system"),
+                content=entry.get("content", ""),
+                timestamp=entry.get("timestamp", ""),
+            )
+            for entry in result.get("context_trace", [])
+        ]
+        
+        return AgentResponse(
+            reasoning=result.get("reasoning", ""),
+            proposed_result={
+                "dashboard_id": conv_session.dashboard_id,
+                "modifications": {"add": [], "remove": [], "modify": []},
+                "summary": result.get("reasoning", ""),
+            },
+            requires_confirmation=True,
+            summary=result.get("reasoning", "Refined modification plan ready"),
+            session_id=session_id,
+            intent=result.get("intent"),
+            audience=result.get("audience"),
+            context_trace=context_trace,
+            proposed_changes=result.get("proposed_changes", []),
+        )
     
-    # Use LLM to refine the modification plan with column metadata
-    refined_plan, reasoning = refine_modification_request(
-        original_prompt=original_prompt,
-        feedback=request.feedback,
-        previous_plan=previous_plan,
-        dashboard_config=current_config,
-        llm_client=llm_client,
-        columns_metadata=columns_metadata if columns_metadata else None,
-    )
-    
-    # Check for errors
-    if "error" in refined_plan:
-        raise HTTPException(status_code=500, detail=refined_plan["error"])
-    
-    # Add agent message to database
-    db_service.add_agent_message(
-        session=db_session,
-        session_id=session_id,
-        content="Modification plan updated based on your feedback.",
-        reasoning=reasoning,
-        context_type="modification",
-    )
-    
-    # Update session with refined plan in database (preserve columns_metadata)
-    new_proposed_config = {
-        "modification_plan": refined_plan,
-        "current_config": current_config,
-        "original_prompt": original_prompt,
-        "columns_metadata": columns_metadata,
-    }
-    
-    db_service.update_conversation_session(
-        session=db_session,
-        session_id=session_id,
-        proposed_config=new_proposed_config,
-    )
-    
-    return AgentResponse(
-        reasoning=reasoning,
-        proposed_result={
-            "dashboard_id": conv_session.dashboard_id,
-            "modifications": refined_plan.get("modifications", {}),
-            "summary": refined_plan.get("summary", ""),
-        },
-        requires_confirmation=True,
-        summary=refined_plan.get("summary", "Refined modification plan ready"),
-        session_id=session_id,
-    )
+    else:
+        # Legacy refinement
+        previous_plan = prev_config.get("modification_plan", {})
+        current_config = prev_config.get("current_config", {})
+        original_prompt = prev_config.get("original_prompt", "")
+        columns_metadata = prev_config.get("columns_metadata", [])
+        
+        db_service.add_user_message(
+            session=db_session,
+            session_id=session_id,
+            content=request.feedback,
+            context_type="modification",
+        )
+        
+        refined_plan, reasoning = refine_modification_request(
+            original_prompt=original_prompt,
+            feedback=request.feedback,
+            previous_plan=previous_plan,
+            dashboard_config=current_config,
+            llm_client=llm_client,
+            columns_metadata=columns_metadata if columns_metadata else None,
+        )
+        
+        if "error" in refined_plan:
+            raise HTTPException(status_code=500, detail=refined_plan["error"])
+        
+        db_service.add_agent_message(
+            session=db_session,
+            session_id=session_id,
+            content="Modification plan updated based on your feedback.",
+            reasoning=reasoning,
+            context_type="modification",
+        )
+        
+        new_proposed_config = {
+            "modification_plan": refined_plan,
+            "current_config": current_config,
+            "original_prompt": original_prompt,
+            "columns_metadata": columns_metadata,
+        }
+        
+        db_service.update_conversation_session(
+            session=db_session,
+            session_id=session_id,
+            proposed_config=new_proposed_config,
+        )
+        
+        return AgentResponse(
+            reasoning=reasoning,
+            proposed_result={
+                "dashboard_id": conv_session.dashboard_id,
+                "modifications": refined_plan.get("modifications", {}),
+                "summary": refined_plan.get("summary", ""),
+            },
+            requires_confirmation=True,
+            summary=refined_plan.get("summary", "Refined modification plan ready"),
+            session_id=session_id,
+        )
 
 
 @api.post("/modify/{session_id}/confirm", operation_id="confirmModification")
-def confirm_modification(
+def confirm_modification_endpoint(
     session_id: Annotated[str, Path(description="Session ID")],
     request: Annotated[ConfirmRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
     db_session: Annotated[DBSession, Depends(get_session)],
 ):
     """Confirm and apply modifications to dashboard"""
@@ -1464,24 +1829,41 @@ def confirm_modification(
         raise HTTPException(status_code=400, detail="No dashboard associated with this session")
     
     try:
-        # Get the modification plan and current config from session
         proposed_config = conv_session.proposed_config or {}
-        modification_plan = proposed_config.get("modification_plan", {})
-        current_config = proposed_config.get("current_config", {})
         
-        if not current_config:
-            raise HTTPException(status_code=400, detail="No dashboard configuration in session")
+        if USE_LANGGRAPH_MODIFICATION:
+            # LangGraph-based confirmation
+            langgraph_session_id = proposed_config.get("langgraph_session_id")
+            if not langgraph_session_id:
+                raise HTTPException(status_code=400, detail="LangGraph session not found")
+            
+            result = langgraph_confirm_modification(
+                thread_id=langgraph_session_id,
+                llm_client=llm_client,
+            )
+            
+            if not result.get("success"):
+                raise HTTPException(status_code=500, detail=result.get("error", "Failed to apply modifications"))
+            
+            updated_config = result.get("dashboard_config")
+            if not updated_config:
+                raise HTTPException(status_code=500, detail="No updated configuration returned")
+            
+        else:
+            # Legacy confirmation
+            modification_plan = proposed_config.get("modification_plan", {})
+            current_config = proposed_config.get("current_config", {})
+            
+            if not current_config:
+                raise HTTPException(status_code=400, detail="No dashboard configuration in session")
+            
+            updated_config = apply_modifications(
+                dashboard_config=current_config,
+                modification_plan=modification_plan,
+            )
         
-        # Apply the modifications to generate updated config
-        updated_config = apply_modifications(
-            dashboard_config=current_config,
-            modification_plan=modification_plan,
-        )
-        
-        # Get the dashboard object (includes etag for optimistic concurrency)
+        # Get the dashboard object and update
         dashboard = obo_ws.lakeview.get(conv_session.dashboard_id)
-        
-        # Update the dashboard with the new config
         dashboard.serialized_dashboard = json.dumps(updated_config)
         obo_ws.lakeview.update(
             dashboard_id=conv_session.dashboard_id,
@@ -1498,7 +1880,6 @@ def confirm_modification(
             "success": True,
             "dashboard_id": conv_session.dashboard_id,
             "message": "Modifications applied successfully",
-            "modifications_summary": modification_plan.get("summary", ""),
         }
     
     except Exception as e:

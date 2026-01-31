@@ -10,3 +10,6 @@ export { InfusionModal } from "./infusion-modal";
 export { ModifyModal } from "./modify-modal";
 export { MetricsDiscoveryPanel } from "./metrics-discovery-panel";
 export { ActionBar } from "./action-bar";
+
+// LangGraph-based modification (conversational UI)
+export { ModificationPanel } from "./modification/modification-panel";

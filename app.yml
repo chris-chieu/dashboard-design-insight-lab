@@ -30,3 +30,7 @@ env:
   # Dashboard storage path
   - name: DATABRICKS_DASHBOARD_PATH
     value: "/Shared"
+  
+  # Feature flag for LangGraph-based modification
+  - name: USE_LANGGRAPH_MODIFICATION
+    value: "true"

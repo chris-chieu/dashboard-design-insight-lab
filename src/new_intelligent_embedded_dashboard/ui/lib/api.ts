@@ -44,6 +44,18 @@ export type AgentResponseSummary = string | null;
 export type AgentResponseSessionId = string | null;
 
 /**
+ * Classified intent (add, remove, modify, improve)
+ */
+export type AgentResponseIntent = string | null;
+
+/**
+ * Target audience for improve intent
+ */
+export type AgentResponseAudience = string | null;
+
+export type AgentResponseProposedChangesItem = { [key: string]: unknown };
+
+/**
  * Response from the AI agent
  */
 export interface AgentResponse {
@@ -59,6 +71,14 @@ export interface AgentResponse {
   summary?: AgentResponseSummary;
   /** Session ID for this interaction */
   session_id?: AgentResponseSessionId;
+  /** Classified intent (add, remove, modify, improve) */
+  intent?: AgentResponseIntent;
+  /** Target audience for improve intent */
+  audience?: AgentResponseAudience;
+  /** Full context trace for conversational UI */
+  context_trace?: ContextTraceEntry[];
+  /** List of proposed widget changes */
+  proposed_changes?: AgentResponseProposedChangesItem[];
 }
 
 /**
@@ -130,6 +150,33 @@ export interface ComplexValue {
 export interface ConfirmRequest {
   /** Whether to apply the changes */
   apply?: boolean;
+}
+
+/**
+ * Who generated this content
+ */
+export type ContextTraceEntrySource =
+  (typeof ContextTraceEntrySource)[keyof typeof ContextTraceEntrySource];
+
+// eslint-disable-next-line @typescript-eslint/no-redeclare
+export const ContextTraceEntrySource = {
+  system: "system",
+  llm: "llm",
+  user: "user",
+} as const;
+
+/**
+ * Single entry in the context trace for conversational UI
+ */
+export interface ContextTraceEntry {
+  /** Name of the step (e.g., fetch_columns, classify_intent) */
+  step: string;
+  /** Who generated this content */
+  source: ContextTraceEntrySource;
+  /** The content/reasoning */
+  content: string;
+  /** ISO timestamp */
+  timestamp: string;
 }
 
 /**
@@ -4466,7 +4513,7 @@ export const useModifyDashboard = <
 
 /**
  * Refine modification with user feedback
- * @summary Refine Modification
+ * @summary Refine Modification Endpoint
  */
 export const refineModification = (
   sessionId: string,
@@ -4525,7 +4572,7 @@ export type RefineModificationMutationBody = RefineRequest;
 export type RefineModificationMutationError = AxiosError<HTTPValidationError>;
 
 /**
- * @summary Refine Modification
+ * @summary Refine Modification Endpoint
  */
 export const useRefineModification = <
   TError = AxiosError<HTTPValidationError>,
@@ -4554,7 +4601,7 @@ export const useRefineModification = <
 
 /**
  * Confirm and apply modifications to dashboard
- * @summary Confirm Modification
+ * @summary Confirm Modification Endpoint
  */
 export const confirmModification = (
   sessionId: string,
@@ -4613,7 +4660,7 @@ export type ConfirmModificationMutationBody = ConfirmRequest;
 export type ConfirmModificationMutationError = AxiosError<HTTPValidationError>;
 
 /**
- * @summary Confirm Modification
+ * @summary Confirm Modification Endpoint
  */
 export const useConfirmModification = <
   TError = AxiosError<HTTPValidationError>,
