@@ -56,10 +56,61 @@ def _extract_json_from_response(response_text: str) -> Optional[Dict[str, Any]]:
 def _classify_intent_simple(user_prompt: str) -> Dict[str, Any]:
     """
     Simple rule-based intent classification as fallback.
+
+    IMPORTANT: Order matters! Check more specific intents first.
     """
     prompt_lower = user_prompt.lower()
-    
-    # Check for improve/auto-complete keywords
+
+    # PRIORITY 1: Check for modify keywords FIRST (most specific)
+    # "correct", "fix", "wrong" indicate fixing existing widgets
+    modify_keywords = ["change", "modify", "update", "replace", "rename", "switch", "use different", "correct", "fix", "wrong", "incorrect", "broken"]
+    if any(kw in prompt_lower for kw in modify_keywords):
+        # Special case: if user says "add" + modify keyword, it might be ambiguous
+        # But if they say "correct"/"fix"/"wrong", it's definitely modify
+        priority_modify = ["correct", "fix", "wrong", "incorrect", "broken"]
+        if any(kw in prompt_lower for kw in priority_modify):
+            return {
+                "intent": "modify",
+                "audience": "general",
+                "reasoning": "Detected widget correction/fix request",
+            }
+        # For other modify keywords, check if "add" is also present
+        add_keywords = ["add", "create", "new", "include", "insert"]
+        if not any(kw in prompt_lower for kw in add_keywords):
+            return {
+                "intent": "modify",
+                "audience": "general",
+                "reasoning": "Detected widget modification request",
+            }
+
+    # PRIORITY 2: Check for reposition keywords (specific type of modify)
+    reposition_keywords = ["move", "reposition", "position", "relocate", "put at", "place at", "top left", "top right", "bottom left", "bottom right"]
+    if any(kw in prompt_lower for kw in reposition_keywords):
+        return {
+            "intent": "modify",
+            "audience": "general",
+            "reasoning": "Detected widget repositioning request",
+        }
+
+    # PRIORITY 3: Check for remove keywords
+    remove_keywords = ["remove", "delete", "get rid of", "drop"]
+    if any(kw in prompt_lower for kw in remove_keywords):
+        return {
+            "intent": "remove",
+            "audience": "general",
+            "reasoning": "Detected widget removal request",
+        }
+
+    # PRIORITY 4: Check for add keywords
+    add_keywords = ["add", "create", "new", "include", "insert"]
+    if any(kw in prompt_lower for kw in add_keywords):
+        return {
+            "intent": "add",
+            "audience": "general",
+            "reasoning": "Detected widget addition request",
+        }
+
+    # PRIORITY 5: Check for improve/auto-complete keywords (most general)
     improve_keywords = ["improve", "complete", "missing", "suggest", "for my meeting", "for leadership", "for cfo", "enhance"]
     if any(kw in prompt_lower for kw in improve_keywords):
         # Detect audience
@@ -70,40 +121,13 @@ def _classify_intent_simple(user_prompt: str) -> Dict[str, Any]:
             audience = "analysts"
         elif any(kw in prompt_lower for kw in ["operations", "team", "daily", "manager"]):
             audience = "operations"
-        
+
         return {
             "intent": "improve",
             "audience": audience,
             "reasoning": f"Detected improvement request with audience: {audience}",
         }
-    
-    # Check for remove keywords
-    remove_keywords = ["remove", "delete", "get rid of", "drop"]
-    if any(kw in prompt_lower for kw in remove_keywords):
-        return {
-            "intent": "remove",
-            "audience": "general",
-            "reasoning": "Detected widget removal request",
-        }
-    
-    # Check for add keywords
-    add_keywords = ["add", "create", "new", "include", "insert"]
-    if any(kw in prompt_lower for kw in add_keywords):
-        return {
-            "intent": "add",
-            "audience": "general",
-            "reasoning": "Detected widget addition request",
-        }
-    
-    # Check for modify keywords
-    modify_keywords = ["change", "modify", "update", "replace", "rename", "switch", "use different"]
-    if any(kw in prompt_lower for kw in modify_keywords):
-        return {
-            "intent": "modify",
-            "audience": "general",
-            "reasoning": "Detected widget modification request",
-        }
-    
+
     # Default to add
     return {
         "intent": "add",

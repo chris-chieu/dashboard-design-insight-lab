@@ -57,6 +57,8 @@ class Runtime:
             return WorkspaceClient(
                 auth_type="pat",
                 token=pat_token,
+                client_id=None,
+                client_secret=None,
             )
         
         # Fallback: use service principal client

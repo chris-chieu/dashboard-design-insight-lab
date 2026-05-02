@@ -105,7 +105,7 @@ def propose_remove_node(state: ModificationState) -> ModificationState:
             for w in existing_widgets if not w.get("is_spacer")
         ]
         
-        reasoning = f"Could not identify widget to remove. Available widgets: {', '.join(available[:5])}"
+        reasoning = f"Could not identify widget to remove. Available widgets: {', '.join(available)}"
         
         state = add_to_context(state, "propose_remove", "system", reasoning)
         

@@ -17,16 +17,43 @@ from ..prompts.system_prompt import WIDGET_PROPOSAL_PROMPT
 
 
 def _format_columns_for_prompt(columns: List[Dict[str, Any]]) -> str:
-    """Format columns for LLM prompt."""
+    """Format columns for LLM prompt with clear organization."""
+    if not columns:
+        return "⚠️ No columns available"
+
+    # Separate measures and dimensions
+    measures = [col for col in columns if col.get("is_measure", False)]
+    dimensions = [col for col in columns if not col.get("is_measure", False)]
+
     lines = []
-    for col in columns:
-        marker = "[MEASURE]" if col.get("is_measure", False) else "[DIMENSION]"
-        comment = col.get("comment", "")
-        if comment and comment != "No description available":
-            lines.append(f"- {col['name']} ({col.get('type', 'unknown')}) {marker}: {comment}")
-        else:
-            lines.append(f"- {col['name']} ({col.get('type', 'unknown')}) {marker}")
-    return "\n".join(lines) if lines else "No columns available"
+
+    # Header with count
+    lines.append(f"Total: {len(columns)} columns ({len(measures)} measures, {len(dimensions)} dimensions)")
+    lines.append("")
+
+    # Measures first (more important for metrics)
+    if measures:
+        lines.append("🔢 MEASURES (Pre-aggregated - use aggregation=NONE):")
+        for col in measures:
+            comment = col.get("comment", "")
+            if comment and comment != "No description available":
+                lines.append(f"  ✓ {col['name']} ({col.get('type', 'unknown')}): {comment}")
+            else:
+                lines.append(f"  ✓ {col['name']} ({col.get('type', 'unknown')})")
+        lines.append("")
+
+    # Dimensions
+    if dimensions:
+        lines.append("📊 DIMENSIONS (For grouping/aggregating):")
+        for col in dimensions:
+            comment = col.get("comment", "")
+            col_type = col.get('type', 'unknown')
+            if comment and comment != "No description available":
+                lines.append(f"  ✓ {col['name']} ({col_type}): {comment}")
+            else:
+                lines.append(f"  ✓ {col['name']} ({col_type})")
+
+    return "\n".join(lines)
 
 
 def _format_widgets_for_prompt(widgets: List[Dict[str, Any]]) -> str:

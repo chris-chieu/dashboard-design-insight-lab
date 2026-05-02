@@ -16,7 +16,7 @@ from .nodes import (
     classify_intent_node,
     propose_add_node,
     propose_remove_node,
-    propose_modify_node,
+    propose_modify_agent_node,  # Using tool-calling agent instead of massive prompts
     propose_improve_node,
     execute_changes_node,
     plan_layout_node,
@@ -82,7 +82,7 @@ def build_modification_graph() -> StateGraph:
     graph.add_node("classify_intent", classify_intent_node)
     graph.add_node("propose_add", propose_add_node)
     graph.add_node("propose_remove", propose_remove_node)
-    graph.add_node("propose_modify", propose_modify_node)
+    graph.add_node("propose_modify", propose_modify_agent_node)  # Tool-calling agent
     graph.add_node("propose_improve", propose_improve_node)
     graph.add_node("execute_changes", execute_changes_node)
     graph.add_node("plan_layout", plan_layout_node)

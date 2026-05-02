@@ -87,7 +87,7 @@ export const Route = createFileRoute("/_sidebar/new-dashboard")({
 
 function NewDashboardPage() {
   // Data state
-  const [catalogs] = useState<string[]>(["main", "samples", "hive_metastore"]);
+  const [catalogs] = useState<string[]>(["christophe_chieu", "samples", "hive_metastore"]);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [tables, setTables] = useState<TableInfo[]>([]);
   const [selectedCatalog, setSelectedCatalog] = useState("");
@@ -108,6 +108,7 @@ function NewDashboardPage() {
 
   // Dashboard state
   const [dashboard, setDashboard] = useState<DashboardState | null>(null);
+  const [dashboardRefreshSignal, setDashboardRefreshSignal] = useState(0);
 
   // Infusion/Modify state
   const [infusionReasoning, setInfusionReasoning] = useState<string | undefined>();
@@ -147,11 +148,13 @@ function NewDashboardPage() {
     // Fetch schemas
     setIsLoadingSchemas(true);
     try {
-      // For demo, using mock schemas. Replace with actual API call.
-      await new Promise((r) => setTimeout(r, 500));
-      setSchemas(["default", "information_schema", "billing", "usage"]);
-    } catch (error) {
-      toast.error("Failed to load schemas");
+      const response = await axios.get("/api/schemas", {
+        params: { catalog },
+      });
+      setSchemas(response.data.schemas || []);
+    } catch (error: any) {
+      toast.error(error.response?.data?.detail || "Failed to load schemas");
+      setSchemas([]);
     } finally {
       setIsLoadingSchemas(false);
     }
@@ -351,6 +354,7 @@ function NewDashboardPage() {
           enabled,
         });
         setDashboard((prev) => (prev ? { ...prev, genie_enabled: enabled } : prev));
+        setDashboardRefreshSignal((prev) => prev + 1);
         toast.success(`Genie ${enabled ? "enabled" : "disabled"}`);
       } catch (error: any) {
         toast.error("Failed to toggle Genie");
@@ -401,6 +405,7 @@ function NewDashboardPage() {
       setInfusionReasoning(undefined);
       setInfusionDesign(undefined);
       setInfusionSessionId(null);
+      setDashboardRefreshSignal((prev) => prev + 1);
     } catch (error: any) {
       toast.error("Failed to apply design");
     } finally {
@@ -465,6 +470,7 @@ function NewDashboardPage() {
       toast.success("Modifications applied successfully!");
       setModifyReasoning(undefined);
       setModifySessionId(null);
+      setDashboardRefreshSignal((prev) => prev + 1);
     } catch (error: any) {
       toast.error("Failed to apply modifications");
     } finally {
@@ -570,6 +576,7 @@ function NewDashboardPage() {
             dashboardUrl={dashboard.dashboard_url}
             title={dashboard.name}
             height="700px"
+            refreshSignal={dashboardRefreshSignal}
           />
         )}
       </div>

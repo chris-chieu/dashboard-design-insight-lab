@@ -881,6 +881,13 @@ export const WidgetType = {
   unknown: "unknown",
 } as const;
 
+export type ListSchemasParams = {
+  /**
+   * Unity Catalog name
+   */
+  catalog: string;
+};
+
 export type ListTablesParams = {
   /**
    * Unity Catalog name
@@ -1397,6 +1404,278 @@ export function useCurrentUserSuspense<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getCurrentUserSuspenseQueryOptions(options);
+
+  const query = useSuspenseQuery(
+    queryOptions,
+    queryClient,
+  ) as UseSuspenseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  query.queryKey = queryOptions.queryKey;
+
+  return query;
+}
+
+/**
+ * List all schemas in a catalog
+ * @summary List Schemas
+ */
+export const listSchemas = (
+  params: ListSchemasParams,
+  options?: AxiosRequestConfig,
+): Promise<AxiosResponse<unknown>> => {
+  return axios.default.get(`/api/schemas`, {
+    ...options,
+    params: { ...params, ...options?.params },
+  });
+};
+
+export const getListSchemasQueryKey = (params?: ListSchemasParams) => {
+  return [`/api/schemas`, ...(params ? [params] : [])] as const;
+};
+
+export const getListSchemasQueryOptions = <
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listSchemas>>, TError, TData>
+    >;
+    axios?: AxiosRequestConfig;
+  },
+) => {
+  const { query: queryOptions, axios: axiosOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListSchemasQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listSchemas>>> = ({
+    signal,
+  }) => listSchemas(params, { signal, ...axiosOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listSchemas>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListSchemasQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listSchemas>>
+>;
+export type ListSchemasQueryError = AxiosError<HTTPValidationError>;
+
+export function useListSchemas<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listSchemas>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof listSchemas>>
+        >,
+        "initialData"
+      >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListSchemas<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listSchemas>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSchemas>>,
+          TError,
+          Awaited<ReturnType<typeof listSchemas>>
+        >,
+        "initialData"
+      >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListSchemas<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listSchemas>>, TError, TData>
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List Schemas
+ */
+
+export function useListSchemas<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listSchemas>>, TError, TData>
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListSchemasQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey;
+
+  return query;
+}
+
+export const getListSchemasSuspenseQueryOptions = <
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+) => {
+  const { query: queryOptions, axios: axiosOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListSchemasQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listSchemas>>> = ({
+    signal,
+  }) => listSchemas(params, { signal, ...axiosOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseSuspenseQueryOptions<
+    Awaited<ReturnType<typeof listSchemas>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListSchemasSuspenseQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listSchemas>>
+>;
+export type ListSchemasSuspenseQueryError = AxiosError<HTTPValidationError>;
+
+export function useListSchemasSuspense<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options: {
+    query: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListSchemasSuspense<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListSchemasSuspense<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List Schemas
+ */
+
+export function useListSchemasSuspense<
+  TData = Awaited<ReturnType<typeof listSchemas>>,
+  TError = AxiosError<HTTPValidationError>,
+>(
+  params: ListSchemasParams,
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listSchemas>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListSchemasSuspenseQueryOptions(params, options);
 
   const query = useSuspenseQuery(
     queryOptions,
@@ -2926,94 +3205,6 @@ export const useToggleGenie = <
 };
 
 /**
- * Apply design infusion directly to a dashboard (without confirm/refine flow)
- * @summary Apply Infusion
- */
-export const applyInfusion = (
-  dashboardId: string,
-  infusionRequest: InfusionRequest,
-  options?: AxiosRequestConfig,
-): Promise<AxiosResponse<InfusionResponse>> => {
-  return axios.default.post(
-    `/api/dashboards/${dashboardId}/infusion`,
-    infusionRequest,
-    options,
-  );
-};
-
-export const getApplyInfusionMutationOptions = <
-  TError = AxiosError<HTTPValidationError>,
-  TContext = unknown,
->(options?: {
-  mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof applyInfusion>>,
-    TError,
-    { dashboardId: string; data: InfusionRequest },
-    TContext
-  >;
-  axios?: AxiosRequestConfig;
-}): UseMutationOptions<
-  Awaited<ReturnType<typeof applyInfusion>>,
-  TError,
-  { dashboardId: string; data: InfusionRequest },
-  TContext
-> => {
-  const mutationKey = ["applyInfusion"];
-  const { mutation: mutationOptions, axios: axiosOptions } = options
-    ? options.mutation &&
-      "mutationKey" in options.mutation &&
-      options.mutation.mutationKey
-      ? options
-      : { ...options, mutation: { ...options.mutation, mutationKey } }
-    : { mutation: { mutationKey }, axios: undefined };
-
-  const mutationFn: MutationFunction<
-    Awaited<ReturnType<typeof applyInfusion>>,
-    { dashboardId: string; data: InfusionRequest }
-  > = (props) => {
-    const { dashboardId, data } = props ?? {};
-
-    return applyInfusion(dashboardId, data, axiosOptions);
-  };
-
-  return { mutationFn, ...mutationOptions };
-};
-
-export type ApplyInfusionMutationResult = NonNullable<
-  Awaited<ReturnType<typeof applyInfusion>>
->;
-export type ApplyInfusionMutationBody = InfusionRequest;
-export type ApplyInfusionMutationError = AxiosError<HTTPValidationError>;
-
-/**
- * @summary Apply Infusion
- */
-export const useApplyInfusion = <
-  TError = AxiosError<HTTPValidationError>,
-  TContext = unknown,
->(
-  options?: {
-    mutation?: UseMutationOptions<
-      Awaited<ReturnType<typeof applyInfusion>>,
-      TError,
-      { dashboardId: string; data: InfusionRequest },
-      TContext
-    >;
-    axios?: AxiosRequestConfig;
-  },
-  queryClient?: QueryClient,
-): UseMutationResult<
-  Awaited<ReturnType<typeof applyInfusion>>,
-  TError,
-  { dashboardId: string; data: InfusionRequest },
-  TContext
-> => {
-  const mutationOptions = getApplyInfusionMutationOptions(options);
-
-  return useMutation(mutationOptions, queryClient);
-};
-
-/**
  * Analyze dashboard widgets and return metrics insights using LLM
  * @summary Discover Metrics
  */
@@ -3907,7 +4098,7 @@ export function useGetSavedStatesSuspense<
 }
 
 /**
- * Generate dashboard config with AI reasoning (no creation yet)
+ * Run AI analysis and stage a dashboard config (no creation yet).
  * @summary Generate Dashboard
  */
 export const generateDashboard = (
@@ -3990,7 +4181,7 @@ export const useGenerateDashboard = <
 };
 
 /**
- * Refine dashboard generation with user feedback
+ * Acknowledge refinement feedback. Use /api/modify after confirming for actual changes.
  * @summary Refine Generation
  */
 export const refineGeneration = (
@@ -4078,7 +4269,7 @@ export const useRefineGeneration = <
 };
 
 /**
- * Confirm and create the dashboard
+ * Confirm: create the dashboard from the staged config. Cancel: just drop the session.
  * @summary Confirm Generation
  */
 export const confirmGeneration = (
@@ -4161,6 +4352,94 @@ export const useConfirmGeneration = <
   TContext
 > => {
   const mutationOptions = getConfirmGenerationMutationOptions(options);
+
+  return useMutation(mutationOptions, queryClient);
+};
+
+/**
+ * Apply design infusion directly to a dashboard (without confirm/refine flow)
+ * @summary Apply Infusion
+ */
+export const applyInfusion = (
+  dashboardId: string,
+  infusionRequest: InfusionRequest,
+  options?: AxiosRequestConfig,
+): Promise<AxiosResponse<InfusionResponse>> => {
+  return axios.default.post(
+    `/api/dashboards/${dashboardId}/infusion`,
+    infusionRequest,
+    options,
+  );
+};
+
+export const getApplyInfusionMutationOptions = <
+  TError = AxiosError<HTTPValidationError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof applyInfusion>>,
+    TError,
+    { dashboardId: string; data: InfusionRequest },
+    TContext
+  >;
+  axios?: AxiosRequestConfig;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof applyInfusion>>,
+  TError,
+  { dashboardId: string; data: InfusionRequest },
+  TContext
+> => {
+  const mutationKey = ["applyInfusion"];
+  const { mutation: mutationOptions, axios: axiosOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, axios: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof applyInfusion>>,
+    { dashboardId: string; data: InfusionRequest }
+  > = (props) => {
+    const { dashboardId, data } = props ?? {};
+
+    return applyInfusion(dashboardId, data, axiosOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApplyInfusionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof applyInfusion>>
+>;
+export type ApplyInfusionMutationBody = InfusionRequest;
+export type ApplyInfusionMutationError = AxiosError<HTTPValidationError>;
+
+/**
+ * @summary Apply Infusion
+ */
+export const useApplyInfusion = <
+  TError = AxiosError<HTTPValidationError>,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof applyInfusion>>,
+      TError,
+      { dashboardId: string; data: InfusionRequest },
+      TContext
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof applyInfusion>>,
+  TError,
+  { dashboardId: string; data: InfusionRequest },
+  TContext
+> => {
+  const mutationOptions = getApplyInfusionMutationOptions(options);
 
   return useMutation(mutationOptions, queryClient);
 };

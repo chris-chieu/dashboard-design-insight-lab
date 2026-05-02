@@ -178,13 +178,11 @@ def _create_widget_from_proposal(
             column_columns=config.get("column_columns"),
         )
     
-    # Default: create a simple counter
-    return create_counter_widget(
-        value_column="id",
-        aggregation="COUNT",
-        dataset_name=dataset_name,
-        title="Count",
-    )
+    # Unknown widget type - return None to signal preservation of original
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.warning(f"_create_widget_from_proposal: Unknown widget_type '{widget_type}', returning None to preserve original widget")
+    return None
 
 
 def _add_column_to_dataset(
@@ -366,26 +364,74 @@ def execute_changes_node(state: ModificationState) -> ModificationState:
         
         elif action == "modify":
             widget_name = proposal.get("widget_name")
+            proposal_config = proposal.get("config", {})
+            proposal_position = proposal.get("position")
+            widget_type = proposal.get("widget_type", "")
+            
+            # Determine if this is a position-only change
+            # Position-only if:
+            # 1. Position is specified AND
+            # 2. Config is empty/minimal (no meaningful widget configuration changes)
+            # We consider "meaningful" config changes as having value_column, x_column, y_column, aggregation, etc.
+            meaningful_config_keys = {
+                "value_column", "x_column", "y_column", "category_column", "color_column",
+                "aggregation", "columns", "row_columns", "column_columns", "filter_column",
+                "time_granularity", "expression"
+            }
+            has_meaningful_config = bool(
+                proposal_config and 
+                any(key in proposal_config for key in meaningful_config_keys)
+            )
+            
+            is_position_only = (
+                proposal_position is not None and 
+                not has_meaningful_config
+            )
+            
+            logger.info(f"execute_changes_node: Modify '{widget_name}' - position_only={is_position_only}, has_meaningful_config={has_meaningful_config}")
+            logger.info(f"execute_changes_node: proposal_config keys: {list(proposal_config.keys()) if proposal_config else []}")
             
             # Find widget
             for i, item in enumerate(layout):
                 if item.get("widget", {}).get("name") == widget_name:
-                    # Create new widget with same name
-                    new_widget = _create_widget_from_proposal(proposal, dataset_name)
-                    new_widget["name"] = widget_name  # Keep original name
+                    original_widget = item.get("widget", {})
+                    original_position = item.get("position", {})
                     
-                    # Keep original position or use specified
-                    position = proposal.get("position", item.get("position", {}))
-                    
-                    layout[i] = {
-                        "widget": new_widget,
-                        "position": position,
-                    }
+                    if is_position_only:
+                        # Position-only change: keep original widget, only update position
+                        logger.info(f"execute_changes_node: Position-only change for '{widget_name}'")
+                        logger.info(f"execute_changes_node: Moving from {original_position} to {proposal_position}")
+                        
+                        layout[i] = {
+                            "widget": original_widget,  # Keep original widget unchanged
+                            "position": proposal_position,
+                        }
+                    else:
+                        # Full modification: try to recreate widget with new config
+                        logger.info(f"execute_changes_node: Full modification for '{widget_name}'")
+                        
+                        new_widget = _create_widget_from_proposal(proposal, dataset_name)
+                        
+                        # If widget creation failed (unknown type), preserve original widget
+                        if new_widget is None:
+                            logger.warning(f"execute_changes_node: Could not create widget for type '{widget_type}', preserving original")
+                            new_widget = original_widget
+                        else:
+                            new_widget["name"] = widget_name  # Keep original name
+                        
+                        # Use specified position or keep original
+                        position = proposal_position if proposal_position else original_position
+                        
+                        layout[i] = {
+                            "widget": new_widget,
+                            "position": position,
+                        }
                     
                     widgets_modified.append({
                         "name": widget_name,
-                        "widget_type": proposal.get("widget_type"),
-                        "title": proposal.get("config", {}).get("title", ""),
+                        "widget_type": proposal.get("widget_type", original_widget.get("spec", {}).get("widgetType")),
+                        "title": proposal_config.get("title", ""),
+                        "position_changed": is_position_only,
                     })
                     break
     

@@ -55,6 +55,7 @@ def _get_widget_type(widget: Dict[str, Any]) -> str:
         "pie": "pie_chart",
         "table": "table",
         "pivot": "pivot",
+        "filter": "filter",
     }
     
     for key, value in type_mapping.items():
@@ -74,6 +75,9 @@ def plan_layout_node(state: ModificationState) -> ModificationState:
     3. Charts in middle
     4. Tables at bottom
     
+    IMPORTANT: If user explicitly requested position changes, those are respected
+    and auto-layout is skipped for those widgets.
+    
     Args:
         state: Current graph state
         
@@ -81,6 +85,30 @@ def plan_layout_node(state: ModificationState) -> ModificationState:
         Updated state with layout_plan and updated dashboard_config
     """
     dashboard_config = json.loads(json.dumps(state.get("dashboard_config", {})))
+    proposed_changes = state.get("proposed_changes", [])
+    
+    # Check if any proposed changes include explicit position changes
+    # If so, we should respect user-specified positions
+    user_position_changes = {}
+    for proposal in proposed_changes:
+        if proposal.get("position"):
+            widget_name = proposal.get("widget_name", "")
+            user_position_changes[widget_name] = proposal["position"]
+    
+    # If user explicitly specified positions, skip auto-layout entirely
+    # to respect their choices
+    if user_position_changes:
+        context_content = (
+            f"Preserved user-specified positions for {len(user_position_changes)} widget(s). "
+            f"Skipping auto-layout to respect user's positioning choices."
+        )
+        state = add_to_context(state, "plan_layout", "system", context_content)
+        return {
+            **state,
+            "layout_plan": {
+                "user_positions_preserved": list(user_position_changes.keys()),
+            },
+        }
     
     pages = dashboard_config.get("pages", [])
     if not pages:

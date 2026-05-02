@@ -118,6 +118,7 @@ export function ActionBar({
 
             {/* Right: Action Buttons */}
             <div className="flex items-center gap-2">
+              {/* Modify button temporarily hidden
               <Button
                 variant="outline"
                 size="sm"
@@ -127,6 +128,7 @@ export function ActionBar({
                 <Pencil className="h-4 w-4" />
                 Modify
               </Button>
+              */}
 
               <Button
                 variant="outline"
@@ -183,6 +185,7 @@ export function ActionBar({
         isRefining={isInfusionRefining}
       />
 
+      {/* ModifyModal temporarily hidden
       <ModifyModal
         open={showModifyModal}
         onOpenChange={setShowModifyModal}
@@ -197,6 +200,7 @@ export function ActionBar({
         isConfirming={isModifyConfirming}
         isRefining={isModifyRefining}
       />
+      */}
 
       <DeleteConfirmDialog
         open={showDeleteDialog}

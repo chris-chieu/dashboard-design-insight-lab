@@ -114,16 +114,43 @@ def _find_widget_to_modify(
 
 
 def _format_columns_for_prompt(columns: List[Dict[str, Any]]) -> str:
-    """Format columns for LLM prompt."""
+    """Format columns for LLM prompt with clear organization."""
+    if not columns:
+        return "⚠️ No columns available"
+
+    # Separate measures and dimensions
+    measures = [col for col in columns if col.get("is_measure", False)]
+    dimensions = [col for col in columns if not col.get("is_measure", False)]
+
     lines = []
-    for col in columns:
-        marker = "[MEASURE]" if col.get("is_measure", False) else "[DIMENSION]"
-        comment = col.get("comment", "")
-        if comment and comment != "No description available":
-            lines.append(f"- {col['name']} ({col.get('type', 'unknown')}) {marker}: {comment}")
-        else:
-            lines.append(f"- {col['name']} ({col.get('type', 'unknown')}) {marker}")
-    return "\n".join(lines) if lines else "No columns available"
+
+    # Header with count
+    lines.append(f"Total: {len(columns)} columns ({len(measures)} measures, {len(dimensions)} dimensions)")
+    lines.append("")
+
+    # Measures first (more important for metrics)
+    if measures:
+        lines.append("🔢 MEASURES (Pre-aggregated - use aggregation=NONE):")
+        for col in measures:
+            comment = col.get("comment", "")
+            if comment and comment != "No description available":
+                lines.append(f"  ✓ {col['name']} ({col.get('type', 'unknown')}): {comment}")
+            else:
+                lines.append(f"  ✓ {col['name']} ({col.get('type', 'unknown')})")
+        lines.append("")
+
+    # Dimensions
+    if dimensions:
+        lines.append("📊 DIMENSIONS (For grouping/aggregating):")
+        for col in dimensions:
+            comment = col.get("comment", "")
+            col_type = col.get('type', 'unknown')
+            if comment and comment != "No description available":
+                lines.append(f"  ✓ {col['name']} ({col_type}): {comment}")
+            else:
+                lines.append(f"  ✓ {col['name']} ({col_type})")
+
+    return "\n".join(lines)
 
 
 def _format_widget_config(target_widget: Dict[str, Any]) -> str:
@@ -231,6 +258,8 @@ def _infer_modification_fallback(
         "line_chart": ["line chart", "line", "trend"],
         "pie_chart": ["pie chart", "pie"],
         "table": ["table"],
+        "filter": ["filter", "dropdown", "selector"],
+        "pivot": ["pivot", "cross-tab"],
     }
     
     for wtype, keywords in type_keywords.items():
@@ -275,6 +304,35 @@ def _infer_modification_fallback(
             new_config["value_column"] = new_config["category_column"]
             new_config["aggregation"] = "COUNT"
     
+    elif new_type == "filter":
+        # Filters use dimension columns
+        if mentioned_col and not mentioned_col.get("is_measure"):
+            new_config["column"] = mentioned_col["name"]
+        else:
+            # Use existing filter column or fall back to a dimension
+            encodings = target_widget.get("encodings", {})
+            fields = encodings.get("fields", [])
+            if fields and isinstance(fields[0], dict):
+                new_config["column"] = fields[0].get("fieldName", "status")
+            else:
+                dims = validator.get_dimension_columns()
+                new_config["column"] = dims[0] if dims else "status"
+    
+    elif new_type == "pivot":
+        if mentioned_col:
+            if mentioned_col.get("is_measure"):
+                new_config["value_column"] = mentioned_col["name"]
+                new_config["aggregation"] = "NONE"
+            else:
+                new_config["row_columns"] = [mentioned_col["name"]]
+                new_config["aggregation"] = "COUNT"
+        else:
+            dims = validator.get_dimension_columns()
+            measures = validator.get_measure_columns()
+            new_config["row_columns"] = [dims[0]] if dims else ["category"]
+            new_config["value_column"] = measures[0] if measures else (dims[0] if dims else "value")
+            new_config["aggregation"] = "NONE" if measures else "COUNT"
+    
     # Add title if not set
     if "title" not in new_config:
         new_config["title"] = target_widget.get("title", "")
@@ -317,7 +375,7 @@ def propose_modify_node(state: ModificationState, config: RunnableConfig) -> Mod
             for w in existing_widgets if not w.get("is_spacer")
         ]
         
-        reasoning = f"Could not identify widget to modify. {match_reason}. Available widgets: {', '.join(available[:5])}"
+        reasoning = f"Could not identify widget to modify. {match_reason}. Available widgets: {', '.join(available)}"
         
         state = add_to_context(state, "propose_modify", "system", reasoning)
         
@@ -368,12 +426,28 @@ def propose_modify_node(state: ModificationState, config: RunnableConfig) -> Mod
                 logger.info(f"propose_modify_node: Extracted JSON: {json.dumps(llm_result, indent=2) if llm_result else 'None'}")
                 
                 if llm_result:
+                    # Handle position changes - use LLM's position if provided, otherwise keep current
+                    current_position = target_widget.get("position", {})
+                    llm_position = llm_result.get("position")
+                    
+                    if llm_position:
+                        # Merge LLM position with current (in case LLM only specifies some fields)
+                        new_position = {
+                            "x": llm_position.get("x", current_position.get("x", 0)),
+                            "y": llm_position.get("y", current_position.get("y", 0)),
+                            "width": llm_position.get("width", current_position.get("width", 3)),
+                            "height": llm_position.get("height", current_position.get("height", 4)),
+                        }
+                        logger.info(f"propose_modify_node: Position change requested: {current_position} -> {new_position}")
+                    else:
+                        new_position = current_position
+                    
                     proposal = {
                         "action": "modify",
                         "widget_name": target_widget.get("widget_name"),
                         "widget_type": llm_result.get("widget_type", target_widget.get("widget_type")),
                         "config": llm_result.get("config", {}),
-                        "position": target_widget.get("position"),
+                        "position": new_position,
                         "reason": llm_result.get("reason", "Modification proposed by AI"),
                     }
                     
