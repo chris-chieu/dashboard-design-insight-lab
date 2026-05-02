@@ -5,6 +5,8 @@ Creates table widget configurations for Databricks Lakeview dashboards
 import json
 from typing import List, Optional, Any
 
+from ._utils import sanitize_widget_name
+
 
 def create_table_widget(
     title: str,
@@ -125,10 +127,7 @@ def create_table_widget(
             })
             invisible_order += 1
     
-    # Generate widget name and enforce max 63 characters (Databricks limit)
-    widget_name = f"table_{title.replace(' ', '_').lower()}"
-    if len(widget_name) > 63:
-        widget_name = widget_name[:63]
+    widget_name = sanitize_widget_name(f"table_{title.replace(' ', '_').lower()}")
     
     widget_config = {
         "name": widget_name,

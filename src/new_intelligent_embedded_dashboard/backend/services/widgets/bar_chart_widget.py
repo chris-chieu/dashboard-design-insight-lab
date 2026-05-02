@@ -4,6 +4,8 @@ Creates bar chart widget configurations for Databricks Lakeview dashboards
 """
 from typing import Optional
 
+from ._utils import sanitize_widget_name
+
 
 def create_bar_chart_widget(
     x_column: str,
@@ -31,10 +33,9 @@ def create_bar_chart_widget(
     """
     
     if widget_name is None:
-        widget_name = f"bar_{y_column}_{x_column}".lower()
-        # Databricks enforces max 63 characters for widget names
-        if len(widget_name) > 63:
-            widget_name = widget_name[:63]
+        widget_name = sanitize_widget_name(f"bar_{y_column}_{x_column}".lower())
+    else:
+        widget_name = sanitize_widget_name(widget_name)
     
     # Generate user-friendly default title if not provided
     if not title:

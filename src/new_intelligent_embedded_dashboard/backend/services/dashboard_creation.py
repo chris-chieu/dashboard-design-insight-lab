@@ -5,6 +5,7 @@ Handles the creation and configuration of Databricks dashboards
 import json
 from typing import Dict, Any
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.service.dashboards import Dashboard
 
 
 class DashboardCreator:
@@ -40,12 +41,14 @@ class DashboardCreator:
         # Generate unique path for the dashboard
         dashboard_path = f"{dashboard_name.replace(' ', '_').lower()}.lvdash.json"
         
-        # Use the client's lakeview API directly with all parameters
+        # SDK >=0.74 expects a Dashboard object, not loose kwargs
         created_dashboard = self.client.lakeview.create(
-            display_name=dashboard_name,
-            warehouse_id=self.warehouse_id,
-            serialized_dashboard=dashboard_json_text,
-            parent_path=self.parent_path
+            dashboard=Dashboard(
+                display_name=dashboard_name,
+                warehouse_id=self.warehouse_id,
+                serialized_dashboard=dashboard_json_text,
+                parent_path=self.parent_path,
+            ),
         )
         
         return created_dashboard.dashboard_id

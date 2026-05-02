@@ -8,9 +8,22 @@ based on natural language prompts using an LLM.
 
 import json
 import random
+import re
 import string
 import time
 from typing import Dict, List, Optional, Any
+
+
+def _parse_json_response(content: str) -> Dict[str, Any]:
+    """Parse a JSON object out of an LLM response, stripping markdown fences."""
+    text = (content or "").strip()
+    if not text:
+        raise json.JSONDecodeError("Empty LLM response", text, 0)
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+        text = text.strip()
+    return json.loads(text)
 
 from .widgets import (
     create_table_widget,
@@ -43,7 +56,8 @@ def generate_dashboard_background(
     llm_client: Any,
     dashboard_manager: Any,
     progress_callback: Optional[callable] = None,
-    infusion_data: Optional[Dict[str, Any]] = None
+    infusion_data: Optional[Dict[str, Any]] = None,
+    create_dashboard: bool = True,
 ) -> Dict[str, Any]:
     """
     Generate dashboard using AI and return the result
@@ -138,11 +152,19 @@ CRITICAL: Use the column types to help you decide which columns to use:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            max_tokens=1000
+            max_tokens=4000,
         )
-        
-        # Parse AI response
-        ai_suggestion = json.loads(response.choices[0].message.content)
+
+        raw_content = response.choices[0].message.content if response.choices else ""
+        try:
+            ai_suggestion = _parse_json_response(raw_content)
+        except json.JSONDecodeError as exc:
+            preview = (raw_content or "")[:500]
+            raise json.JSONDecodeError(
+                f"LLM returned non-JSON response: {exc.msg}. Preview: {preview!r}",
+                exc.doc,
+                exc.pos,
+            )
         
         # Extract reasoning
         reasoning = ai_suggestion.get('reasoning', 'AI is building your dashboard based on your requirements.')
@@ -496,29 +518,44 @@ CRITICAL: Use the column types to help you decide which columns to use:
         
         update_progress(f'Dashboard name: {dashboard_name}')
         time.sleep(0.3)
-        
+
+        if not create_dashboard:
+            update_progress('Step 13: Configuration ready (deployment deferred to confirm step).')
+            return {
+                "status": "success",
+                "dashboard_id": None,
+                "dashboard_name": dashboard_name,
+                "dashboard_url": None,
+                "embed_url": None,
+                "reasoning": reasoning,
+                "widgets_created": widget_list,
+                "widget_details": widget_details,
+                "ai_suggestion": ai_suggestion,
+                "dashboard_config": dashboard_config,
+            }
+
         # Deploy dashboard
         update_progress('Step 13: Deploying dashboard to Databricks...')
         time.sleep(0.3)
-        
+
         start_time = time.time()
         dashboard_id = dashboard_manager.create_dashboard(dashboard_config, dashboard_name)
         elapsed = time.time() - start_time
-        
+
         update_progress(f'Step 13.1: Dashboard created (ID: {dashboard_id})')
         time.sleep(0.2)
-        
+
         update_progress('Step 13.2: Generating embed URL...')
         start_time = time.time()
         embed_url = dashboard_manager.get_embed_url(dashboard_id)
         elapsed = time.time() - start_time
-        
+
         # Construct the actual dashboard URL
         workspace_url = dashboard_manager.workspace_client.config.host
         dashboard_url = f"{workspace_url}/dashboardsv3/{dashboard_id}"
-        
+
         update_progress('Step 14: Dashboard deployed successfully!')
-        
+
         return {
             "status": "success",
             "dashboard_id": dashboard_id,

@@ -10,6 +10,8 @@ Supports:
 """
 from typing import List, Optional
 
+from ._utils import sanitize_widget_name
+
 
 def create_pivot_widget(
     row_columns: List[str],
@@ -53,10 +55,9 @@ def create_pivot_widget(
     # Generate widget name
     if widget_name is None:
         all_dims = row_columns + column_columns
-        widget_name = f"pivot_{'_'.join(all_dims[:2])}".lower()
-        # Databricks enforces max 63 characters for widget names
-        if len(widget_name) > 63:
-            widget_name = widget_name[:63]
+        widget_name = sanitize_widget_name(f"pivot_{'_'.join(all_dims[:2])}".lower())
+    else:
+        widget_name = sanitize_widget_name(widget_name)
     
     # Generate user-friendly default title if not provided
     if not title:

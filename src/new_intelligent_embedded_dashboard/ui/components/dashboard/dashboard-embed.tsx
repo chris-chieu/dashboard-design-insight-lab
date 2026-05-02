@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Loader2, ExternalLink, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,8 @@ interface DashboardEmbedProps {
   title?: string;
   className?: string;
   height?: string;
+  /** Increment this from the parent to force the iframe to reload. */
+  refreshSignal?: number;
 }
 
 export function DashboardEmbed({
@@ -18,6 +20,7 @@ export function DashboardEmbed({
   title,
   className,
   height = "600px",
+  refreshSignal = 0,
 }: DashboardEmbedProps) {
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
@@ -28,6 +31,12 @@ export function DashboardEmbed({
     setHasError(false);
     setRefreshKey((prev) => prev + 1);
   };
+
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      handleRefresh();
+    }
+  }, [refreshSignal]);
 
   return (
     <Card className={cn("overflow-hidden", className)}>

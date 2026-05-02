@@ -3,6 +3,8 @@ Filter Widget Generator
 Creates filter widget configurations for Databricks Lakeview dashboards
 """
 
+from ._utils import sanitize_widget_name
+
 
 def create_filter_widget(
     filter_column: str,
@@ -24,10 +26,7 @@ def create_filter_widget(
     # Generate unique query name
     query_name = f"dashboards/{dashboard_id}/datasets/{dataset_name}_{filter_column}"
     
-    # Generate widget name and enforce max 63 characters (Databricks limit)
-    widget_name = f"filter_{filter_column.lower()}"
-    if len(widget_name) > 63:
-        widget_name = widget_name[:63]
+    widget_name = sanitize_widget_name(f"filter_{filter_column.lower()}")
     
     widget_config = {
         "name": widget_name,
