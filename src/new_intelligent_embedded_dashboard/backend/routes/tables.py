@@ -6,6 +6,7 @@ from typing import Annotated
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.sql import StatementState
 
+from ..config import conf
 from ..models import (
     TableInfo,
     TableMetadata,
@@ -14,8 +15,45 @@ from ..models import (
     TableListResponse,
 )
 from ..dependencies import get_obo_ws
+from ..runtime import rt
 
 router = APIRouter()
+
+
+def _show_catalogs(ws: WorkspaceClient) -> list[str]:
+    resp = ws.statement_execution.execute_statement(
+        warehouse_id=conf.databricks.warehouse_id,
+        statement="SHOW CATALOGS",
+        wait_timeout="30s",
+    )
+    if resp.status and resp.status.state == StatementState.FAILED:
+        err = str(resp.status.error) if resp.status.error else "Unknown error"
+        raise RuntimeError(err)
+    rows = resp.result.data_array if (resp.result and resp.result.data_array) else []
+    return sorted(r[0] for r in rows if r and r[0])
+
+
+@router.get("/catalogs", operation_id="listCatalogs")
+def list_catalogs(
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+):
+    """List catalogs the signed-in user can access.
+
+    Runs `SHOW CATALOGS` on the SQL warehouse under the user's on-behalf-of token (the
+    `sql` user-API scope covers this and results respect the user's Unity Catalog grants).
+    Falls back to the app's service-principal client if the OBO call can't run (e.g. the
+    user hasn't authorized the app's scopes yet), so the picker is never just an error.
+    """
+    try:
+        return {"catalogs": _show_catalogs(obo_ws)}
+    except Exception as obo_err:
+        try:
+            return {"catalogs": _show_catalogs(rt.ws)}
+        except Exception as sp_err:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to list catalogs (obo: {obo_err}; service principal: {sp_err})",
+            )
 
 
 @router.get("/schemas", operation_id="listSchemas")

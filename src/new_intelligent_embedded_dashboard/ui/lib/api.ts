@@ -1164,7 +1164,7 @@ export function useVersionSuspense<
 }
 
 /**
- * Get current authenticated user
+ * Get the signed-in user (the business user, not the app's service principal).
  * @summary Me
  */
 export const currentUser = (
@@ -1404,6 +1404,265 @@ export function useCurrentUserSuspense<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getCurrentUserSuspenseQueryOptions(options);
+
+  const query = useSuspenseQuery(
+    queryOptions,
+    queryClient,
+  ) as UseSuspenseQueryResult<TData, TError> & {
+    queryKey: DataTag<QueryKey, TData, TError>;
+  };
+
+  query.queryKey = queryOptions.queryKey;
+
+  return query;
+}
+
+/**
+ * List catalogs the signed-in user can access.
+
+Runs `SHOW CATALOGS` on the SQL warehouse under the user's on-behalf-of token (the
+`sql` user-API scope covers this and results respect the user's Unity Catalog grants).
+Falls back to the app's service-principal client if the OBO call can't run (e.g. the
+user hasn't authorized the app's scopes yet), so the picker is never just an error.
+ * @summary List Catalogs
+ */
+export const listCatalogs = (
+  options?: AxiosRequestConfig,
+): Promise<AxiosResponse<unknown>> => {
+  return axios.default.get(`/api/catalogs`, options);
+};
+
+export const getListCatalogsQueryKey = () => {
+  return [`/api/catalogs`] as const;
+};
+
+export const getListCatalogsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof listCatalogs>>, TError, TData>
+  >;
+  axios?: AxiosRequestConfig;
+}) => {
+  const { query: queryOptions, axios: axiosOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListCatalogsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listCatalogs>>> = ({
+    signal,
+  }) => listCatalogs({ signal, ...axiosOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listCatalogs>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListCatalogsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listCatalogs>>
+>;
+export type ListCatalogsQueryError = AxiosError<unknown>;
+
+export function useListCatalogs<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listCatalogs>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCatalogs>>,
+          TError,
+          Awaited<ReturnType<typeof listCatalogs>>
+        >,
+        "initialData"
+      >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListCatalogs<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listCatalogs>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCatalogs>>,
+          TError,
+          Awaited<ReturnType<typeof listCatalogs>>
+        >,
+        "initialData"
+      >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListCatalogs<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listCatalogs>>, TError, TData>
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List Catalogs
+ */
+
+export function useListCatalogs<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof listCatalogs>>, TError, TData>
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListCatalogsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey;
+
+  return query;
+}
+
+export const getListCatalogsSuspenseQueryOptions = <
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(options?: {
+  query?: Partial<
+    UseSuspenseQueryOptions<
+      Awaited<ReturnType<typeof listCatalogs>>,
+      TError,
+      TData
+    >
+  >;
+  axios?: AxiosRequestConfig;
+}) => {
+  const { query: queryOptions, axios: axiosOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListCatalogsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listCatalogs>>> = ({
+    signal,
+  }) => listCatalogs({ signal, ...axiosOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseSuspenseQueryOptions<
+    Awaited<ReturnType<typeof listCatalogs>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListCatalogsSuspenseQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listCatalogs>>
+>;
+export type ListCatalogsSuspenseQueryError = AxiosError<unknown>;
+
+export function useListCatalogsSuspense<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options: {
+    query: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listCatalogs>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListCatalogsSuspense<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listCatalogs>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+export function useListCatalogsSuspense<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listCatalogs>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * @summary List Catalogs
+ */
+
+export function useListCatalogsSuspense<
+  TData = Awaited<ReturnType<typeof listCatalogs>>,
+  TError = AxiosError<unknown>,
+>(
+  options?: {
+    query?: Partial<
+      UseSuspenseQueryOptions<
+        Awaited<ReturnType<typeof listCatalogs>>,
+        TError,
+        TData
+      >
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseSuspenseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListCatalogsSuspenseQueryOptions(options);
 
   const query = useSuspenseQuery(
     queryOptions,
@@ -3507,7 +3766,7 @@ export function useDiscoverMetricsSuspense<
 }
 
 /**
- * Get user preferences
+ * Get the signed-in user's preferences (persisted in Lakebase).
  * @summary Get Preferences
  */
 export const getPreferences = (
@@ -3761,7 +4020,7 @@ export function useGetPreferencesSuspense<
 }
 
 /**
- * Update user preferences
+ * Persist the signed-in user's preferences to Lakebase.
  * @summary Update Preferences
  */
 export const updatePreferences = (
@@ -3844,7 +4103,7 @@ export const useUpdatePreferences = <
 };
 
 /**
- * Get saved dashboard states for user
+ * Get the user's saved dashboards (persisted in Lakebase).
  * @summary Get Saved States
  */
 export const getSavedStates = (
@@ -4176,6 +4435,98 @@ export const useGenerateDashboard = <
   TContext
 > => {
   const mutationOptions = getGenerateDashboardMutationOptions(options);
+
+  return useMutation(mutationOptions, queryClient);
+};
+
+/**
+ * Stream the agent's reason/act/observe steps live via Server-Sent Events.
+
+The (synchronous) generator runs in a worker thread and pushes each trace entry
+into an asyncio queue; the streaming generator drains it. A terminal ``done``
+event carries the same payload as ``/generate`` so the UI can move to review.
+ * @summary Generate Dashboard Stream
+ */
+export const generateDashboardStream = (
+  generateDashboardRequest: GenerateDashboardRequest,
+  options?: AxiosRequestConfig,
+): Promise<AxiosResponse<unknown>> => {
+  return axios.default.post(
+    `/api/generate/stream`,
+    generateDashboardRequest,
+    options,
+  );
+};
+
+export const getGenerateDashboardStreamMutationOptions = <
+  TError = AxiosError<HTTPValidationError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof generateDashboardStream>>,
+    TError,
+    { data: GenerateDashboardRequest },
+    TContext
+  >;
+  axios?: AxiosRequestConfig;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof generateDashboardStream>>,
+  TError,
+  { data: GenerateDashboardRequest },
+  TContext
+> => {
+  const mutationKey = ["generateDashboardStream"];
+  const { mutation: mutationOptions, axios: axiosOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, axios: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof generateDashboardStream>>,
+    { data: GenerateDashboardRequest }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return generateDashboardStream(data, axiosOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type GenerateDashboardStreamMutationResult = NonNullable<
+  Awaited<ReturnType<typeof generateDashboardStream>>
+>;
+export type GenerateDashboardStreamMutationBody = GenerateDashboardRequest;
+export type GenerateDashboardStreamMutationError =
+  AxiosError<HTTPValidationError>;
+
+/**
+ * @summary Generate Dashboard Stream
+ */
+export const useGenerateDashboardStream = <
+  TError = AxiosError<HTTPValidationError>,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof generateDashboardStream>>,
+      TError,
+      { data: GenerateDashboardRequest },
+      TContext
+    >;
+    axios?: AxiosRequestConfig;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof generateDashboardStream>>,
+  TError,
+  { data: GenerateDashboardRequest },
+  TContext
+> => {
+  const mutationOptions = getGenerateDashboardStreamMutationOptions(options);
 
   return useMutation(mutationOptions, queryClient);
 };

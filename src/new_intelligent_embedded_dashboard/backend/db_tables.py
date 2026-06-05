@@ -5,6 +5,7 @@ These tables store dashboard states, user preferences, and conversation history.
 They are automatically created by SQLModel.metadata.create_all() in runtime.py.
 """
 
+import os
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -16,9 +17,10 @@ from sqlmodel import Field, Relationship, SQLModel, Column, JSON
 # Schema Configuration
 # =============================================================================
 
-# PostgreSQL schema name for Lakebase tables
-# Using underscores instead of hyphens for PostgreSQL compatibility
-DB_SCHEMA = "ddil_app"
+# PostgreSQL schema name for Lakebase tables (underscores for PostgreSQL compatibility).
+# Configurable so multiple apps can share one Lakebase instance without clashing: each
+# app owns its own schema (the app's service principal creates it). Read at import time.
+DB_SCHEMA = os.getenv("DATABRICKS_DATABASE_SCHEMA", "ddil_app")
 
 
 # =============================================================================

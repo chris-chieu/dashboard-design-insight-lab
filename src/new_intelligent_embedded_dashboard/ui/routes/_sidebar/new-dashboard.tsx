@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import axios from "axios";
@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Loader2, Sparkles, LayoutDashboard, Info } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Loader2, Sparkles, LayoutDashboard, Info, Brain, Search } from "lucide-react";
 
 import {
   TableSelector,
@@ -59,6 +61,12 @@ interface Message {
   timestamp: string;
 }
 
+interface ProgressStep {
+  step: string;
+  source: string;
+  content: string;
+}
+
 interface DashboardState {
   dashboard_id: string;
   name: string;
@@ -85,37 +93,97 @@ export const Route = createFileRoute("/_sidebar/new-dashboard")({
   component: NewDashboardPage,
 });
 
+// Module-level store: survives route unmount/remount during client-side navigation
+// (the JS module stays loaded even though the component unmounts). This is the source
+// of truth and does NOT depend on Web Storage being available. sessionStorage is a
+// best-effort mirror so state can also survive a full tab reload when storage works.
+const persistedState: Record<string, unknown> = {};
+
+function usePersistentState<T>(
+  key: string,
+  initial: T,
+): [T, React.Dispatch<React.SetStateAction<T>>] {
+  const storageKey = `new-dashboard:${key}`;
+  const [value, setValue] = useState<T>(() => {
+    if (storageKey in persistedState) return persistedState[storageKey] as T;
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw) as T;
+        persistedState[storageKey] = parsed;
+        return parsed;
+      }
+    } catch {
+      /* storage unavailable — fall back to in-memory only */
+    }
+    return initial;
+  });
+  useEffect(() => {
+    persistedState[storageKey] = value;
+    try {
+      if (value === undefined) sessionStorage.removeItem(storageKey);
+      else sessionStorage.setItem(storageKey, JSON.stringify(value));
+    } catch {
+      /* storage full / unavailable — module-level store still persists */
+    }
+  }, [storageKey, value]);
+  return [value, setValue];
+}
+
 function NewDashboardPage() {
   // Data state
-  const [catalogs] = useState<string[]>(["christophe_chieu", "samples", "hive_metastore"]);
+  const [catalogs, setCatalogs] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
   const [tables, setTables] = useState<TableInfo[]>([]);
-  const [selectedCatalog, setSelectedCatalog] = useState("");
-  const [selectedSchema, setSelectedSchema] = useState("");
-  const [selectedTable, setSelectedTable] = useState<TableInfo | null>(null);
-  const [tableMetadata, setTableMetadata] = useState<TableMetadata | null>(null);
-  const [permissionStatus, setPermissionStatus] = useState<PermissionStatus>("unknown");
+  const [selectedCatalog, setSelectedCatalog] = usePersistentState("selectedCatalog", "");
+  const [selectedSchema, setSelectedSchema] = usePersistentState("selectedSchema", "");
+  const [selectedTable, setSelectedTable] = usePersistentState<TableInfo | null>("selectedTable", null);
+  const [tableMetadata, setTableMetadata] = usePersistentState<TableMetadata | null>("tableMetadata", null);
+  const [permissionStatus, setPermissionStatus] = usePersistentState<PermissionStatus>("permissionStatus", "unknown");
   const [permissionError, setPermissionError] = useState<string | null>(null);
 
   // Generation state
-  const [prompt, setPrompt] = useState("");
-  const [pageState, setPageState] = useState<PageState>("select");
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [reasoning, setReasoning] = useState<string | null>(null);
-  const [widgets, setWidgets] = useState<WidgetSuggestion[]>([]);
-  const [summary, setSummary] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [prompt, setPrompt] = usePersistentState("prompt", "");
+  const [pageState, setPageState] = usePersistentState<PageState>("pageState", "select");
+  const [sessionId, setSessionId] = usePersistentState<string | null>("sessionId", null);
+  const [reasoning, setReasoning] = usePersistentState<string | null>("reasoning", null);
+  const [widgets, setWidgets] = usePersistentState<WidgetSuggestion[]>("widgets", []);
+  const [summary, setSummary] = usePersistentState<string | null>("summary", null);
+  const [messages, setMessages] = usePersistentState<Message[]>("messages", []);
+  const [progressSteps, setProgressSteps] = useState<ProgressStep[]>([]);
 
   // Dashboard state
-  const [dashboard, setDashboard] = useState<DashboardState | null>(null);
+  const [dashboard, setDashboard] = usePersistentState<DashboardState | null>("dashboard", null);
   const [dashboardRefreshSignal, setDashboardRefreshSignal] = useState(0);
 
   // Infusion/Modify state
-  const [infusionReasoning, setInfusionReasoning] = useState<string | undefined>();
-  const [infusionDesign, setInfusionDesign] = useState<DesignExtraction | undefined>();
-  const [modifyReasoning, setModifyReasoning] = useState<string | undefined>();
-  const [infusionSessionId, setInfusionSessionId] = useState<string | null>(null);
-  const [modifySessionId, setModifySessionId] = useState<string | null>(null);
+  const [infusionReasoning, setInfusionReasoning] = usePersistentState<string | undefined>("infusionReasoning", undefined);
+  const [infusionDesign, setInfusionDesign] = usePersistentState<DesignExtraction | undefined>("infusionDesign", undefined);
+  const [modifyReasoning, setModifyReasoning] = usePersistentState<string | undefined>("modifyReasoning", undefined);
+  const [infusionSessionId, setInfusionSessionId] = usePersistentState<string | null>("infusionSessionId", null);
+  const [modifySessionId, setModifySessionId] = usePersistentState<string | null>("modifySessionId", null);
+
+  // If we navigated away mid-generation, don't return to a stuck spinner.
+  useEffect(() => {
+    if (pageState === "generating") setPageState("select");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load the catalogs the signed-in user can access.
+  useEffect(() => {
+    let cancelled = false;
+    axios
+      .get("/api/catalogs")
+      .then((r) => {
+        if (!cancelled) setCatalogs(r.data?.catalogs ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) toast.error("Failed to load catalogs");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Loading states
   const [isLoadingSchemas, setIsLoadingSchemas] = useState(false);
@@ -243,37 +311,96 @@ function NewDashboardPage() {
 
     setIsGenerating(true);
     setPageState("generating");
+    setProgressSteps([]);
 
-    try {
-      const tableName = `${selectedTable.catalog}.${selectedTable.schema}.${selectedTable.table}`;
-      const response = await axios.post("/api/generate", {
-        prompt,
-        table_name: tableName,
-      });
+    const tableName = `${selectedTable.catalog}.${selectedTable.schema}.${selectedTable.table}`;
 
-      setSessionId(response.data.session_id);
-      setReasoning(response.data.reasoning);
-      setWidgets(response.data.widgets || []);
-      setSummary(response.data.summary);
+    // Move to the review screen once we have the final agent response.
+    const goToReview = (data: any) => {
+      setSessionId(data.session_id);
+      setReasoning(data.reasoning);
+      setWidgets(data.widgets || []);
+      setSummary(data.summary);
       setMessages([
-        {
-          id: "1",
-          role: "user",
-          content: prompt,
-          timestamp: new Date().toISOString(),
-        },
+        { id: "1", role: "user", content: prompt, timestamp: new Date().toISOString() },
         {
           id: "2",
           role: "agent",
           content: "I've analyzed your request and prepared a dashboard design.",
-          reasoning: response.data.reasoning,
+          reasoning: data.reasoning,
           timestamp: new Date().toISOString(),
         },
       ]);
       setPageState("review");
-    } catch (error: any) {
-      toast.error(error.response?.data?.detail || "Failed to generate dashboard");
-      setPageState("select");
+    };
+
+    try {
+      // Stream the agent's reason/act/observe steps live via SSE.
+      const response = await fetch("/api/generate/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, table_name: tableName }),
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(`Stream request failed (${response.status})`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamDone = false;
+      let finished = false;
+
+      while (!streamDone) {
+        const { value, done } = await reader.read();
+        streamDone = done;
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !streamDone });
+
+        let sep: number;
+        while ((sep = buffer.indexOf("\n\n")) !== -1) {
+          const frame = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+
+          let data: any;
+          try {
+            data = JSON.parse(dataLines.join("\n"));
+          } catch {
+            continue;
+          }
+
+          if (event === "session") {
+            setSessionId(data.session_id);
+          } else if (event === "step") {
+            setProgressSteps((prev) => [...prev, data]);
+          } else if (event === "done") {
+            finished = true;
+            goToReview(data);
+          } else if (event === "error") {
+            throw new Error(data.detail || "Generation failed");
+          }
+        }
+      }
+
+      if (!finished) throw new Error("Stream ended before completion");
+    } catch (streamErr: any) {
+      // Fallback to the blocking endpoint so a streaming/proxy hiccup never hard-fails generation.
+      try {
+        const response = await axios.post("/api/generate", { prompt, table_name: tableName });
+        goToReview(response.data);
+      } catch (error: any) {
+        toast.error(
+          error.response?.data?.detail || streamErr.message || "Failed to generate dashboard"
+        );
+        setPageState("select");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -528,6 +655,13 @@ function NewDashboardPage() {
     setSummary(null);
     setMessages([]);
     setPrompt("");
+    setProgressSteps([]);
+    setDashboard(null);
+    setInfusionReasoning(undefined);
+    setInfusionDesign(undefined);
+    setModifyReasoning(undefined);
+    setInfusionSessionId(null);
+    setModifySessionId(null);
   };
 
   // Render based on page state
@@ -585,12 +719,19 @@ function NewDashboardPage() {
 
   if (pageState === "generating") {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4">
+      <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4 w-full">
         <div className="relative">
           <Sparkles className="h-16 w-16 text-primary animate-pulse" />
         </div>
         <h2 className="text-xl font-semibold">Generating Dashboard...</h2>
-        <p className="text-muted-foreground">AI is analyzing your request</p>
+        <p className="text-muted-foreground">
+          {progressSteps.length > 0
+            ? "Inspecting your data and reasoning about the best widgets"
+            : "AI is analyzing your request"}
+        </p>
+        {progressSteps.length > 0 && (
+          <ReasoningStream steps={progressSteps} />
+        )}
         <Loader2 className="h-6 w-6 animate-spin text-primary" />
       </div>
     );
@@ -758,6 +899,63 @@ function NewDashboardPage() {
           </Card>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Live view of the ReAct agent's reason/act/observe trace as it streams in.
+function ReasoningStream({ steps }: { steps: ProgressStep[] }) {
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [steps.length]);
+
+  return (
+    <ScrollArea className="w-full max-w-2xl h-72 rounded-md border bg-muted/30 p-4 text-left">
+      <div className="space-y-2">
+        {steps.map((s, i) => (
+          <ReasoningStepLine key={i} step={s} />
+        ))}
+        <div ref={endRef} />
+      </div>
+    </ScrollArea>
+  );
+}
+
+function ReasoningStepLine({ step }: { step: ProgressStep }) {
+  const { step: name, content } = step;
+
+  if (name === "user_prompt") return null;
+
+  if (name.startsWith("act:")) {
+    const tool = name.slice(4);
+    return (
+      <div className="flex items-start gap-2 text-sm">
+        <Badge variant="secondary" className="shrink-0 gap-1">
+          <Search className="h-3 w-3" />
+          {tool}
+        </Badge>
+        <span className="text-muted-foreground font-mono text-xs break-all">{content}</span>
+      </div>
+    );
+  }
+
+  if (name.startsWith("observe:")) {
+    const preview = content.length > 220 ? `${content.slice(0, 220)}…` : content;
+    return (
+      <div className="flex items-start gap-2 pl-1 text-xs text-muted-foreground">
+        <span className="shrink-0">↳ observed</span>
+        <span className="font-mono break-all">{preview}</span>
+      </div>
+    );
+  }
+
+  // reason_* — the agent's thinking
+  return (
+    <div className="flex items-start gap-2 text-sm">
+      <Brain className="h-4 w-4 shrink-0 mt-0.5 text-primary" />
+      <span className="text-foreground">{content}</span>
     </div>
   );
 }

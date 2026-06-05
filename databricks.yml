@@ -1,5 +1,5 @@
 bundle:
-  name: "ddil-app"
+  name: "ddil-app-standalone"
 
 sync:
   include:
@@ -9,57 +9,43 @@ artifacts:
   default:
     build: uv run apx build
 
-# Variables for deployment configuration
-# Set via CLI: databricks bundle deploy --var warehouse_id=xxx --var secret_scope=xxx --var secret_key=xxx
+# Bring-your-own infrastructure: the adopter passes the IDs/names of an EXISTING
+# SQL warehouse and Lakebase instance. The bundle references them (does not create them).
 variables:
+  app_name:
+    description: "Name for the Databricks App"
+    default: "ddil-app-standalone"
   warehouse_id:
-    description: "SQL Warehouse ID for query execution (required)"
+    description: "ID of an existing SQL warehouse the app should use (required)"
     default: ""
-  secret_scope:
-    description: "Secret scope containing the PAT token"
-    default: "vm_cchieu"
-  secret_key:
-    description: "Secret key for the PAT token"
-    default: "my_token_secret"
+  database_instance_name:
+    description: "Name of an existing Lakebase (Database) instance for app state (required). Also set DATABRICKS_DATABASE_INSTANCE_NAME in app.yml to the same value."
+    default: ""
 
 resources:
-  database_instances:
-    ddil-app-db:
-      name: "ddil-app"
-      capacity: "CU_1"
   apps:
-    ddil-app:
-      name: "ddil-app"
-      description: "Intelligent Embedded Dashboard - AI-powered dashboard generation and management"
+    ddil-app-standalone:
+      name: ${var.app_name}
+      description: "Intelligent Embedded Dashboard - AI-powered dashboard generation. Runs as its service principal (no PAT)."
       source_code_path: ./.build
       resources:
-        # Lakebase database for context memory
         - name: "db"
           database:
             database_name: "databricks_postgres"
-            instance_name: ${resources.database_instances.ddil-app-db.name}
+            instance_name: ${var.database_instance_name}
             permission: "CAN_CONNECT_AND_CREATE"
-        # SQL Warehouse for query execution (referenced by app.yml env as sql_warehouse)
         - name: "sql_warehouse"
           sql_warehouse:
             id: ${var.warehouse_id}
             permission: "CAN_USE"
-        # Secret for PAT token (referenced by app.yml env as secret)
-        - name: "secret"
-          secret:
-            scope: ${var.secret_scope}
-            key: ${var.secret_key}
-            permission: "READ"
-
-
-
 
 targets:
-  dev:
+  # Distinct target name keeps this bundle's local/remote state isolated from any other
+  # bundle in the same repo that uses target "dev".
+  standalone:
     mode: development
     default: true
-    # Deploy with: databricks bundle deploy --var warehouse_id=YOUR_WAREHOUSE_ID
-  
+    # Deploy: databricks bundle deploy -t standalone \
+    #   --var warehouse_id=<id> --var database_instance_name=<name>
   prod:
     mode: production
-    # Deploy with: databricks bundle deploy -t prod --var warehouse_id=YOUR_WAREHOUSE_ID

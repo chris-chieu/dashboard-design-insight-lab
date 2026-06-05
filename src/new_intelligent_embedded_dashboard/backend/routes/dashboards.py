@@ -14,7 +14,7 @@ from ..models import (
     DashboardCreateResponse,
     GenerateDashboardRequest,
 )
-from ..dependencies import get_obo_ws, get_session
+from ..dependencies import get_obo_ws, get_session, get_user_id
 from ..services import db_service
 
 router = APIRouter()
@@ -25,6 +25,7 @@ def create_dashboard(
     request: Annotated[GenerateDashboardRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
     db_session: Annotated[DBSession, Depends(get_session)],
+    user_id: Annotated[str, Depends(get_user_id)],
 ):
     """Create a new dashboard with AI"""
     session_id = request.session_id
@@ -58,7 +59,7 @@ def create_dashboard(
         embed_url = f"{workspace_url}/embed/dashboardsv3/{dashboard.dashboard_id}"
         dashboard_url = f"{workspace_url}/dashboardsv3/{dashboard.dashboard_id}"
 
-        user_id = obo_ws.current_user.me().user_name
+
         db_service.get_or_create_dashboard_state(
             session=db_session,
             dashboard_id=dashboard.dashboard_id,
@@ -95,6 +96,7 @@ def get_dashboard(
     dashboard_id: Annotated[str, Path(description="Dashboard ID")],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
     db_session: Annotated[DBSession, Depends(get_session)],
+    user_id: Annotated[str, Depends(get_user_id)],
 ):
     """Get dashboard details and embed URL"""
     try:
@@ -117,7 +119,7 @@ def get_dashboard(
             except Exception:
                 pass
 
-        user_id = obo_ws.current_user.me().user_name
+
         dashboard_name = dashboard.display_name or "Untitled Dashboard"
 
         db_service.get_or_create_dashboard_state(

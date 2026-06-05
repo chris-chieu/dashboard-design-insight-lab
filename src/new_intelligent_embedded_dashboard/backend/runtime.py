@@ -75,14 +75,27 @@ class Runtime:
         """
         workspace_url = self.ws.config.host
         token = os.environ.get("DATABRICKS_TOKEN")
-        
+
         if not token:
-            # Fall back to OAuth token from service principal
-            token = self.ws_sp.config.oauth_token().access_token if hasattr(self.ws_sp.config, 'oauth_token') else None
-        
+            # No PAT: derive a bearer token from the service-principal OAuth client.
+            try:
+                token = self.ws_sp.config.oauth_token().access_token
+            except Exception:
+                token = None
+
+        if not token:
+            # Robust fallback: pull the bearer token out of the authenticated headers.
+            try:
+                headers = self.ws_sp.config.authenticate() or {}
+                auth = headers.get("Authorization", "")
+                if auth.startswith("Bearer "):
+                    token = auth.split(" ", 1)[1]
+            except Exception:
+                token = None
+
         if not token:
             raise ValueError("No authentication token available for LLM client")
-        
+
         logger.info("Creating OpenAI client for Databricks foundation models")
         return OpenAI(
             base_url=f"{workspace_url}/serving-endpoints",

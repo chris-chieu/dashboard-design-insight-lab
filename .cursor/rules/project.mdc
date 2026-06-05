@@ -75,3 +75,43 @@ uv run apx openapi --watch       # Watch mode
 ```
 
 **Note:** The OpenAPI watcher runs automatically with `dev start`. Manual generation is rarely needed.
+
+## Deployment to Databricks Apps
+
+**CRITICAL:** The `databricks bundle deploy` command does NOT work for this project. The CLI resolves the FE-VM host (`fe-vm-vdm-christophe-chieu.cloud.databricks.com`) to the wrong workspace (Azure logfood `2548836972759138` instead of the correct AWS workspace `7474652219864742`). Always use the REST API workflow below.
+
+**App details:**
+- App name: `ddil-app`
+- App URL: `https://ddil-app-7474652219864742.aws.databricksapps.com`
+- Workspace: `7474652219864742` (AWS)
+- CLI profile: `fe-vm-vdm-christophe-chieu`
+- Source code path: `/Workspace/Users/christophe.chieu@databricks.com/.bundle/ddil-app/dev/files/.build`
+
+**Deploy steps (3 commands, run sequentially):**
+
+```bash
+# 1. Build
+uv run apx build
+
+# 2. Upload build artifacts
+databricks sync .build /Workspace/Users/christophe.chieu@databricks.com/.bundle/ddil-app/dev/files/.build --profile fe-vm-vdm-christophe-chieu --full
+
+# 3. Trigger deployment via REST API
+TOKEN=$(databricks auth token --profile fe-vm-vdm-christophe-chieu -o json | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+curl -s -X POST "https://fe-vm-vdm-christophe-chieu.cloud.databricks.com/api/2.0/apps/ddil-app/deployments" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"source_code_path": "/Workspace/Users/christophe.chieu@databricks.com/.bundle/ddil-app/dev/files/.build", "mode": "SNAPSHOT"}'
+```
+
+**Check deployment status:**
+```bash
+TOKEN=$(databricks auth token --profile fe-vm-vdm-christophe-chieu -o json | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+curl -s "https://fe-vm-vdm-christophe-chieu.cloud.databricks.com/api/2.0/apps/ddil-app" \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+**Do NOT:**
+- Run `databricks bundle deploy` — it hits the wrong workspace
+- Delete `.databricks/bundle/dev/terraform/terraform.tfstate` — the state is stale but harmless
+- Set `DATABRICKS_HOST` env var — it overrides the profile and routes to the wrong workspace

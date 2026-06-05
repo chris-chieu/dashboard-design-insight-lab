@@ -5,7 +5,9 @@ Handles deletion of dashboards from Databricks and Unity Catalog
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.dashboards import LakeviewAPI
 from databricks.sdk.service.sql import StatementState
-from typing import Tuple
+from typing import Optional, Tuple
+
+from ..config import conf
 
 
 def delete_dashboard_from_databricks(
@@ -40,8 +42,8 @@ def delete_dashboard_from_unity_catalog(
     workspace_client: WorkspaceClient,
     warehouse_id: str,
     dashboard_name: str,
-    catalog: str = "christophe_chieu",
-    schema: str = "intelligent_embedded_dashboard"
+    catalog: Optional[str] = None,
+    schema: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """
     Delete dashboard record from Unity Catalog
@@ -56,6 +58,8 @@ def delete_dashboard_from_unity_catalog(
     Returns:
         Tuple of (success: bool, message: str)
     """
+    catalog = catalog or conf.databricks.default_catalog
+    schema = schema or conf.databricks.default_schema
     try:
         # Get current username
         current_user = workspace_client.current_user.me()

@@ -1,11 +1,10 @@
 from fastapi import APIRouter, Depends
 from typing import Annotated
 
-from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.iam import User as UserOut
 
 from ..models import VersionOut
-from ..dependencies import get_obo_ws
+from ..dependencies import get_current_user
 
 router = APIRouter()
 
@@ -17,6 +16,6 @@ async def version():
 
 
 @router.get("/current-user", response_model=UserOut, operation_id="currentUser")
-def me(obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)]):
-    """Get current authenticated user"""
-    return obo_ws.current_user.me()
+def me(user: Annotated[UserOut, Depends(get_current_user)]):
+    """Get the signed-in user (the business user, not the app's service principal)."""
+    return user

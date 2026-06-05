@@ -9,12 +9,19 @@ env:
   # SQL Warehouse ID - reference from bound sql_warehouse resource
   - name: DATABRICKS_WAREHOUSE_ID
     valueFrom: sql_warehouse
-  
-  # PAT Token for Databricks API access (fallback for OBO)
-  # Reference a secret from Databricks secret scope
-  - name: DATABRICKS_TOKEN
-    valueFrom: secret
-  
+
+  # Lakebase instance name (explicit, since the app name differs from the instance name).
+  - name: DATABRICKS_DATABASE_INSTANCE_NAME
+    value: "ddil-app"
+
+  # Postgres schema for this app's state. Use a distinct schema when sharing a Lakebase
+  # instance with another app, so this app's service principal owns its own schema.
+  - name: DATABRICKS_DATABASE_SCHEMA
+    value: "ddil_app_standalone"
+
+  # No PAT token: the app authenticates as the signed-in user via the forwarded
+  # access token (on-behalf-of), and as its service principal for infra calls.
+
   # Default Unity Catalog settings (static values)
   - name: DATABRICKS_CATALOG
     value: "main"
@@ -33,4 +40,10 @@ env:
   
   # Feature flag for LangGraph-based modification
   - name: USE_LANGGRAPH_MODIFICATION
+    value: "true"
+
+  # Feature flag for ReAct-based generation: the agent probes the real data
+  # (cardinality, null rates, ranges, distributions) before choosing widgets.
+  # Default off -> legacy single-shot generation. Set "true" to enable.
+  - name: USE_REACT_GENERATION
     value: "true"

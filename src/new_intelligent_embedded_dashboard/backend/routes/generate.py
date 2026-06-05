@@ -1,7 +1,11 @@
+import asyncio
 import json
+import os
+import threading
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Body
+from fastapi.responses import StreamingResponse
 from typing import Annotated
 
 from databricks.sdk import WorkspaceClient
@@ -11,16 +15,22 @@ from ..config import conf
 from ..models import (
     DashboardCreateResponse,
     AgentResponse,
+    ContextTraceEntry,
     WidgetSuggestion,
     WidgetType,
     GenerateDashboardRequest,
     RefineRequest,
     ConfirmRequest,
 )
-from ..dependencies import get_obo_ws, get_llm_client, get_session
+from ..dependencies import get_obo_ws, get_llm_client, get_session, get_user_id
 from ..services import db_service
 from ..services.ai_dashboard_generator import generate_dashboard_background
+from ..services.dashboard_generation import generate_dashboard_react
 from ..services.dashboard_manager import DashboardManager
+
+# When true, /generate uses the ReAct agent that probes the real data before
+# choosing widgets (mirrors USE_LANGGRAPH_MODIFICATION). Default off -> legacy single-shot.
+USE_REACT_GENERATION = os.getenv("USE_REACT_GENERATION", "false").lower() == "true"
 
 router = APIRouter()
 
@@ -103,19 +113,19 @@ def _build_dataset(table_name: str, is_metric_view: bool) -> dict:
     return dataset
 
 
-@router.post("/generate", response_model=AgentResponse, operation_id="generateDashboard")
-def generate_dashboard(
-    request: Annotated[GenerateDashboardRequest, Body()],
-    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
-    llm_client: Annotated[object, Depends(get_llm_client)],
-    db_session: Annotated[DBSession, Depends(get_session)],
-):
-    """Run AI analysis and stage a dashboard config (no creation yet)."""
+def _sse(event: str, data: dict) -> str:
+    """Format a Server-Sent Events frame."""
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _prepare_generation(request, obo_ws, db_session, user_id):
+    """Validate the table, create the conversation session + user message, build the dataset/manager.
+
+    Shared by the blocking and streaming endpoints. ``user_id`` is the signed-in user.
+    """
     parts = request.table_name.split(".")
     if len(parts) != 3:
         raise HTTPException(status_code=400, detail="table_name must be in format catalog.schema.table")
-
-    catalog, schema, table = parts
 
     try:
         table_info = obo_ws.tables.get(full_name=request.table_name)
@@ -126,19 +136,13 @@ def generate_dashboard(
     columns_types = _column_types_payload(table_info)
     is_metric_view = _is_metric_view(table_info)
 
-    user_id = obo_ws.current_user.me().user_name
-
     conv_session = db_service.create_conversation_session(
         session=db_session,
         user_id=user_id,
         context_type="generation",
         status="in_progress",
-        proposed_config={
-            "table_name": request.table_name,
-            "columns": columns,
-        },
+        proposed_config={"table_name": request.table_name, "columns": columns},
     )
-
     db_service.add_user_message(
         session=db_session,
         session_id=conv_session.session_id,
@@ -153,8 +157,31 @@ def generate_dashboard(
         warehouse_id=conf.databricks.warehouse_id,
         parent_path=conf.databricks.dashboard_parent_path,
     )
+    return columns, columns_types, is_metric_view, conv_session, dataset, manager
 
-    result = generate_dashboard_background(
+
+def _run_generation(
+    request, columns, columns_types, is_metric_view, conv_session, dataset, manager,
+    obo_ws, llm_client, on_event=None,
+):
+    """Run the active generator (ReAct or legacy). ``on_event`` streams live trace entries (ReAct only)."""
+    if USE_REACT_GENERATION:
+        return generate_dashboard_react(
+            prompt=request.prompt,
+            all_columns=columns,
+            columns_types=columns_types,
+            dataset=dataset,
+            is_metric_view=is_metric_view,
+            table_name=request.table_name,
+            workspace_client=obo_ws,
+            warehouse_id=conf.databricks.warehouse_id,
+            llm_client=llm_client,
+            dashboard_manager=manager,
+            infusion_data=request.infusion_data,
+            create_dashboard=False,
+            on_event=on_event,
+        )
+    return generate_dashboard_background(
         session_id=conv_session.session_id,
         prompt=request.prompt,
         all_columns=columns,
@@ -168,17 +195,15 @@ def generate_dashboard(
         create_dashboard=False,
     )
 
-    if result.get("status") != "success":
-        error_message = result.get("error_message") or result.get("error") or "Dashboard generation failed"
-        raise HTTPException(status_code=500, detail=error_message)
 
+def _finalize_generation(result, request, columns, conv_session, db_session):
+    """Persist the agent message + staged config and assemble the response payload fields."""
     reasoning = result.get("reasoning", "Dashboard plan ready for review.")
     widgets_created = result.get("widgets_created", [])
     widgets = [
         WidgetSuggestion(widget_type=_classify_widget_type(label), title=label, reason=None)
         for label in widgets_created
     ]
-
     proposed_config = {
         "table_name": request.table_name,
         "columns": columns,
@@ -187,7 +212,6 @@ def generate_dashboard(
         "dashboard_config": result.get("dashboard_config"),
         "infusion_data": request.infusion_data,
     }
-
     db_service.add_agent_message(
         session=db_session,
         session_id=conv_session.session_id,
@@ -200,14 +224,126 @@ def generate_dashboard(
         session_id=conv_session.session_id,
         proposed_config=proposed_config,
     )
+    context_trace = [
+        ContextTraceEntry(**entry)
+        for entry in result.get("context_trace", [])
+        if isinstance(entry, dict)
+    ]
+    summary = f"Plan ready: '{result['dashboard_name']}' with {len(widgets_created)} widgets"
+    return reasoning, widgets, summary, proposed_config, context_trace
+
+
+@router.post("/generate", response_model=AgentResponse, operation_id="generateDashboard")
+def generate_dashboard(
+    request: Annotated[GenerateDashboardRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
+    db_session: Annotated[DBSession, Depends(get_session)],
+    user_id: Annotated[str, Depends(get_user_id)],
+):
+    """Run AI analysis and stage a dashboard config (no creation yet)."""
+    columns, columns_types, is_metric_view, conv_session, dataset, manager = _prepare_generation(
+        request, obo_ws, db_session, user_id
+    )
+
+    result = _run_generation(
+        request, columns, columns_types, is_metric_view, conv_session, dataset, manager, obo_ws, llm_client
+    )
+
+    if result.get("status") != "success":
+        error_message = result.get("error_message") or result.get("error") or "Dashboard generation failed"
+        raise HTTPException(status_code=500, detail=error_message)
+
+    reasoning, widgets, summary, proposed_config, context_trace = _finalize_generation(
+        result, request, columns, conv_session, db_session
+    )
 
     return AgentResponse(
         reasoning=reasoning,
         proposed_result=proposed_config,
         requires_confirmation=True,
         widgets=widgets,
-        summary=f"Plan ready: '{result['dashboard_name']}' with {len(widgets_created)} widgets",
+        summary=summary,
         session_id=conv_session.session_id,
+        context_trace=context_trace,
+    )
+
+
+@router.post("/generate/stream", operation_id="generateDashboardStream")
+async def generate_dashboard_stream(
+    request: Annotated[GenerateDashboardRequest, Body()],
+    obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
+    llm_client: Annotated[object, Depends(get_llm_client)],
+    db_session: Annotated[DBSession, Depends(get_session)],
+    user_id: Annotated[str, Depends(get_user_id)],
+):
+    """Stream the agent's reason/act/observe steps live via Server-Sent Events.
+
+    The (synchronous) generator runs in a worker thread and pushes each trace entry
+    into an asyncio queue; the streaming generator drains it. A terminal ``done``
+    event carries the same payload as ``/generate`` so the UI can move to review.
+    """
+    columns, columns_types, is_metric_view, conv_session, dataset, manager = _prepare_generation(
+        request, obo_ws, db_session, user_id
+    )
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def on_event(entry):
+        loop.call_soon_threadsafe(queue.put_nowait, ("step", entry))
+
+    def run():
+        try:
+            res = _run_generation(
+                request, columns, columns_types, is_metric_view, conv_session, dataset, manager,
+                obo_ws, llm_client, on_event=on_event,
+            )
+            loop.call_soon_threadsafe(queue.put_nowait, ("result", res))
+        except Exception as e:  # noqa: BLE001 - surface as an SSE error event
+            loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
+
+    async def event_stream():
+        yield _sse("session", {"session_id": conv_session.session_id})
+        threading.Thread(target=run, daemon=True).start()
+
+        while True:
+            kind, payload = await queue.get()
+            if kind == "step":
+                yield _sse("step", payload)
+            elif kind == "error":
+                yield _sse("error", {"detail": payload})
+                return
+            elif kind == "result":
+                result = payload
+                if result.get("status") != "success":
+                    msg = result.get("error_message") or result.get("error") or "Dashboard generation failed"
+                    yield _sse("error", {"detail": msg})
+                    return
+                reasoning, widgets, summary, proposed_config, context_trace = _finalize_generation(
+                    result, request, columns, conv_session, db_session
+                )
+                yield _sse(
+                    "done",
+                    {
+                        "session_id": conv_session.session_id,
+                        "reasoning": reasoning,
+                        "widgets": [w.model_dump() for w in widgets],
+                        "summary": summary,
+                        "proposed_result": proposed_config,
+                        "context_trace": [c.model_dump() for c in context_trace],
+                    },
+                )
+                return
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -261,6 +397,7 @@ def confirm_generation(
     request: Annotated[ConfirmRequest, Body()],
     obo_ws: Annotated[WorkspaceClient, Depends(get_obo_ws)],
     db_session: Annotated[DBSession, Depends(get_session)],
+    user_id: Annotated[str, Depends(get_user_id)],
 ):
     """Confirm: create the dashboard from the staged config. Cancel: just drop the session."""
     conv_session = db_service.get_conversation_session(db_session, session_id)
@@ -295,7 +432,6 @@ def confirm_generation(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to create dashboard: {str(e)}")
 
-    user_id = obo_ws.current_user.me().user_name
     db_service.get_or_create_dashboard_state(
         session=db_session,
         dashboard_id=dashboard_id,

@@ -2,7 +2,7 @@ from importlib import resources
 from typing import ClassVar, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
-from pydantic import Field
+from pydantic import Field, AliasChoices
 from dotenv import load_dotenv
 from .._metadata import app_name, app_slug, api_prefix
 
@@ -25,7 +25,9 @@ class DatabaseConfig(BaseSettings):
         description="The name of the database", default="databricks_postgres"
     )
     instance_name: str = Field(
-        description="The name of the database instance", validation_alias="PGAPPNAME"
+        description="The Lakebase instance name. Prefer an explicit DATABRICKS_DATABASE_INSTANCE_NAME; "
+        "fall back to PGAPPNAME (which Databricks sets to the app name, only correct when app name == instance name).",
+        validation_alias=AliasChoices("DATABRICKS_DATABASE_INSTANCE_NAME", "PGAPPNAME"),
     )
 
 
@@ -37,9 +39,9 @@ class DatabricksConfig(BaseSettings):
     
     # SQL Warehouse ID for executing queries
     warehouse_id: str = Field(
-        description="Databricks SQL Warehouse ID for query execution",
+        description="Databricks SQL Warehouse ID for query execution (injected from the bound sql_warehouse app resource)",
         validation_alias="DATABRICKS_WAREHOUSE_ID",
-        default="92c59e15a0fdb8f0",
+        default="",
     )
     
     # Default Unity Catalog and Schema
